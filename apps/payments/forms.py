@@ -97,7 +97,11 @@ class PaymentForm(forms.Form):
 
         centres = user.get_accessible_centres() if user is not None else Centre.objects.none()
         self.fields["collection_centre"].queryset = centres
-        if user is not None and getattr(user, "primary_centre_id", None):
+        if (
+            user is not None
+            and getattr(user, "primary_centre_id", None)
+            and centres.filter(pk=user.primary_centre_id).exists()
+        ):
             self.fields["collection_centre"].initial = user.primary_centre_id
 
         self.admission = admission

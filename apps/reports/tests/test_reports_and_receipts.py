@@ -535,3 +535,54 @@ class Phase6ReportsAndReceiptsTestCase(TestCase):
         # ADMISSIONS role is still forbidden
         self.client.force_login(self.admissions_kochi)
         self.assertEqual(self.client.get(url).status_code, 403)
+
+    def test_report_filter_dropdowns_exclude_deactivated_records(self):
+        inactive_centre = Centre.objects.create(code="OLD", name="Inactive Campus", is_active=False)
+        inactive_year = AcademicYear.objects.create(
+            label="2020-2021",
+            start_date=date(2020, 4, 1),
+            end_date=date(2021, 3, 31),
+            is_active=False,
+        )
+        inactive_course = Course.objects.create(
+            code="OLD-CRS", name="Inactive Course", duration_months=6, is_active=False
+        )
+        inactive_batch = Batch.objects.create(
+            centre=self.centre_kochi,
+            course=self.course,
+            academic_year=self.year,
+            code="OLD-BAT",
+            start_date=date(2026, 7, 1),
+            end_date=date(2027, 6, 30),
+            is_active=False,
+        )
+        inactive_user = User.objects.create_user(
+            username="inactive_collector",
+            password="testpassword123",
+            role=User.Role.ACCOUNTS,
+            is_active=False,
+        )
+
+        self.client.force_login(self.admin_user)
+        for url_name in (
+            "reports:admission_register",
+            "reports:outstanding_report",
+            "reports:overdue_report",
+            "reports:collection_report",
+            "reports:audit_trail",
+        ):
+            with self.subTest(url_name=url_name):
+                res = self.client.get(reverse(url_name))
+                self.assertEqual(res.status_code, 200)
+                if "centre_options" in res.context:
+                    self.assertNotIn(inactive_centre, list(res.context["centre_options"]))
+                if "course_options" in res.context:
+                    self.assertNotIn(inactive_course, list(res.context["course_options"]))
+                if "batch_options" in res.context:
+                    self.assertNotIn(inactive_batch, list(res.context["batch_options"]))
+                if "year_options" in res.context:
+                    self.assertNotIn(inactive_year, list(res.context["year_options"]))
+                if "collector_options" in res.context:
+                    self.assertNotIn(inactive_user, list(res.context["collector_options"]))
+                if "actor_options" in res.context:
+                    self.assertNotIn(inactive_user, list(res.context["actor_options"]))

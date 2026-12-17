@@ -88,6 +88,23 @@ def _valid_pk(queryset, raw: str | None) -> int | None:
     return pk if queryset.filter(pk=pk).exists() else None
 
 
+def _active_courses():
+    return Course.objects.filter(is_active=True).order_by("code")
+
+
+def _active_batches(user):
+    return (
+        Batch.objects.for_user(user)
+        .filter(is_active=True, course__is_active=True, academic_year__is_active=True)
+        .select_related("centre", "course")
+        .order_by("centre__code", "code")
+    )
+
+
+def _active_academic_years():
+    return AcademicYear.objects.filter(is_active=True).order_by("-start_date")
+
+
 def _paginate(request: HttpRequest, items, per_page: int = PAGE_SIZE):
     paginator = Paginator(items, per_page)
     raw_page = request.GET.get("page", "1")
@@ -419,12 +436,12 @@ class AdmissionRegisterReportView(LoginRequiredMixin, RoleRequiredViewMixin, Vie
 
     def _extract_filters(self, request: HttpRequest) -> dict[str, Any]:
         centre_id = _accessible_centre_id(request.user, request.GET.get("centre"))
-        course_id = _valid_pk(Course.objects.all(), request.GET.get("course"))
+        course_id = _valid_pk(_active_courses(), request.GET.get("course"))
         batch_id = _valid_pk(
-            Batch.objects.for_user(request.user),
+            _active_batches(request.user),
             request.GET.get("batch"),
         )
-        year_id = _valid_pk(AcademicYear.objects.all(), request.GET.get("academic_year"))
+        year_id = _valid_pk(_active_academic_years(), request.GET.get("academic_year"))
         status = request.GET.get("status", "")
         if status not in dict(Admission.Status.choices):
             status = ""
@@ -477,11 +494,9 @@ class AdmissionRegisterReportView(LoginRequiredMixin, RoleRequiredViewMixin, Vie
                 "filters": f["raw"],
                 "querystring": _urlencode_filters(f["raw"]),
                 "centre_options": request.user.get_accessible_centres(),
-                "course_options": Course.objects.order_by("code"),
-                "batch_options": Batch.objects.for_user(request.user)
-                .select_related("centre", "course")
-                .order_by("centre__code", "code"),
-                "year_options": AcademicYear.objects.order_by("-start_date"),
+                "course_options": _active_courses(),
+                "batch_options": _active_batches(request.user),
+                "year_options": _active_academic_years(),
                 "status_options": Admission.Status.choices,
                 "can_export": _can_access_financial_reports(request.user),
             },
@@ -615,9 +630,9 @@ class OutstandingReportView(LoginRequiredMixin, RoleRequiredViewMixin, View):
     def _extract_filters(self, request: HttpRequest) -> dict[str, Any]:
         as_of = parse_report_date(request.GET.get("as_of"))
         centre_id = _accessible_centre_id(request.user, request.GET.get("centre"))
-        course_id = _valid_pk(Course.objects.all(), request.GET.get("course"))
-        batch_id = _valid_pk(Batch.objects.for_user(request.user), request.GET.get("batch"))
-        year_id = _valid_pk(AcademicYear.objects.all(), request.GET.get("academic_year"))
+        course_id = _valid_pk(_active_courses(), request.GET.get("course"))
+        batch_id = _valid_pk(_active_batches(request.user), request.GET.get("batch"))
+        year_id = _valid_pk(_active_academic_years(), request.GET.get("academic_year"))
         only_outstanding = request.GET.get("only_outstanding") == "1"
         query = (request.GET.get("q") or "").strip()[:100]
         return {
@@ -664,11 +679,9 @@ class OutstandingReportView(LoginRequiredMixin, RoleRequiredViewMixin, View):
                 "filters": f["raw"],
                 "querystring": _urlencode_filters(f["raw"]),
                 "centre_options": request.user.get_accessible_centres(),
-                "course_options": Course.objects.order_by("code"),
-                "batch_options": Batch.objects.for_user(request.user)
-                .select_related("centre", "course")
-                .order_by("centre__code", "code"),
-                "year_options": AcademicYear.objects.order_by("-start_date"),
+                "course_options": _active_courses(),
+                "batch_options": _active_batches(request.user),
+                "year_options": _active_academic_years(),
             },
         )
 
@@ -836,8 +849,8 @@ class OverdueInstallmentsReportView(LoginRequiredMixin, RoleRequiredViewMixin, V
     def _extract_filters(self, request: HttpRequest) -> dict[str, Any]:
         as_of = parse_report_date(request.GET.get("as_of"))
         centre_id = _accessible_centre_id(request.user, request.GET.get("centre"))
-        course_id = _valid_pk(Course.objects.all(), request.GET.get("course"))
-        batch_id = _valid_pk(Batch.objects.for_user(request.user), request.GET.get("batch"))
+        course_id = _valid_pk(_active_courses(), request.GET.get("course"))
+        batch_id = _valid_pk(_active_batches(request.user), request.GET.get("batch"))
         query = (request.GET.get("q") or "").strip()[:100]
         return {
             "as_of": as_of,
@@ -878,10 +891,8 @@ class OverdueInstallmentsReportView(LoginRequiredMixin, RoleRequiredViewMixin, V
                 "filters": f["raw"],
                 "querystring": _urlencode_filters(f["raw"]),
                 "centre_options": request.user.get_accessible_centres(),
-                "course_options": Course.objects.order_by("code"),
-                "batch_options": Batch.objects.for_user(request.user)
-                .select_related("centre", "course")
-                .order_by("centre__code", "code"),
+                "course_options": _active_courses(),
+                "batch_options": _active_batches(request.user),
             },
         )
 
@@ -1042,11 +1053,11 @@ class CollectionReportView(LoginRequiredMixin, RoleRequiredViewMixin, View):
         admission_centre_id = _accessible_centre_id(
             request.user, request.GET.get("admission_centre")
         )
-        course_id = _valid_pk(Course.objects.all(), request.GET.get("course"))
+        course_id = _valid_pk(_active_courses(), request.GET.get("course"))
         mode = request.GET.get("mode", "")
         if mode not in PaymentMode.values:
             mode = ""
-        collector_id = _valid_pk(User.objects.all(), request.GET.get("collector"))
+        collector_id = _valid_pk(User.objects.filter(is_active=True), request.GET.get("collector"))
         status = request.GET.get("status", "")
         if status not in dict(Payment.Status.choices):
             status = ""
@@ -1101,12 +1112,12 @@ class CollectionReportView(LoginRequiredMixin, RoleRequiredViewMixin, View):
                 "filters": f["raw"],
                 "querystring": _urlencode_filters(f["raw"]),
                 "centre_options": request.user.get_accessible_centres(),
-                "course_options": Course.objects.order_by("code"),
+                "course_options": _active_courses(),
                 "mode_options": PaymentMode.choices,
                 "status_options": Payment.Status.choices,
-                "collector_options": User.objects.filter(role__in=FINANCIAL_REPORT_ROLES).order_by(
-                    "username"
-                ),
+                "collector_options": User.objects.filter(
+                    is_active=True, role__in=FINANCIAL_REPORT_ROLES
+                ).order_by("username"),
             },
         )
 
@@ -1516,7 +1527,7 @@ class AuditTrailReportView(LoginRequiredMixin, RoleRequiredViewMixin, View):
         event_type = request.GET.get("event_type", "")
         if event_type not in dict(FinancialAuditEvent.Event.choices):
             event_type = ""
-        actor_id = _valid_pk(User.objects.all(), request.GET.get("actor"))
+        actor_id = _valid_pk(User.objects.filter(is_active=True), request.GET.get("actor"))
         date_from = _parse_optional_date(request.GET.get("date_from"))
         date_to = _parse_optional_date(request.GET.get("date_to"))
         query = (request.GET.get("q") or "").strip()[:100]
@@ -1569,7 +1580,7 @@ class AuditTrailReportView(LoginRequiredMixin, RoleRequiredViewMixin, View):
                 "querystring": _urlencode_filters(f["raw"]),
                 "centre_options": request.user.get_accessible_centres(),
                 "event_type_options": FinancialAuditEvent.Event.choices,
-                "actor_options": User.objects.order_by("username"),
+                "actor_options": User.objects.filter(is_active=True).order_by("username"),
             },
         )
 

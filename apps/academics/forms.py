@@ -2,7 +2,6 @@ from typing import Any, ClassVar
 
 from django import forms
 from django.core.exceptions import ValidationError
-from django.db.models import Q
 
 from apps.academics.models import COURSE_CODE_VALIDATOR, AcademicYear, Batch, Course
 from apps.centres.models import Centre
@@ -129,12 +128,7 @@ class CourseForm(forms.ModelForm):
         fee_structure_field = self.fields["fee_structure"]
         fee_structure_field.required = False
         fee_structure_field.empty_label = "— Not assigned —"
-        qs = FeeStructure.objects.filter(is_active=True)
-        if self.instance.pk and self.instance.fee_structure_id:
-            qs = FeeStructure.objects.filter(
-                Q(is_active=True) | Q(pk=self.instance.fee_structure_id)
-            )
-        fee_structure_field.queryset = qs.order_by("code")
+        fee_structure_field.queryset = FeeStructure.objects.filter(is_active=True).order_by("code")
 
     def clean_code(self) -> str:
         value = (self.cleaned_data.get("code") or "").strip().upper()
@@ -147,10 +141,7 @@ class CourseForm(forms.ModelForm):
     def clean_fee_structure(self) -> FeeStructure | None:
         structure = self.cleaned_data.get("fee_structure")
         if structure is not None and not structure.is_active:
-            if not (self.instance.pk and self.instance.fee_structure_id == structure.pk):
-                raise forms.ValidationError(
-                    "Only an active fee structure can be assigned to a course."
-                )
+            raise forms.ValidationError("Only an active fee structure can be assigned to a course.")
         return structure
 
 
@@ -170,6 +161,10 @@ class BatchForm(forms.ModelForm):
         centre_field.queryset = (
             user.get_accessible_centres() if user is not None else Centre.objects.none()
         )
+        self.fields["course"].queryset = Course.objects.filter(is_active=True).order_by("code")
+        self.fields["academic_year"].queryset = AcademicYear.objects.filter(
+            is_active=True
+        ).order_by("-start_date")
 
         # Preselect the only accessible centre for single-centre users.
         if not self.is_bound and self.instance._state.adding:
@@ -233,6 +228,18 @@ class BatchForm(forms.ModelForm):
         ):
             raise forms.ValidationError("You do not have access to the selected centre.")
         return centre
+
+    def clean_course(self) -> Course | None:
+        course = self.cleaned_data.get("course")
+        if course is not None and not course.is_active:
+            raise forms.ValidationError("Only an active course can be selected.")
+        return course
+
+    def clean_academic_year(self) -> AcademicYear | None:
+        academic_year = self.cleaned_data.get("academic_year")
+        if academic_year is not None and not academic_year.is_active:
+            raise forms.ValidationError("Only an active academic year can be selected.")
+        return academic_year
 
     def clean_capacity(self) -> int | None:
         capacity = self.cleaned_data.get("capacity")

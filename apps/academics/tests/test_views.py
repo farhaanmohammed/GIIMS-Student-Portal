@@ -334,7 +334,7 @@ class BatchCrudViewTests(TestCase):
         cls.admin = make_user(username="crud_batch_admin", role=User.Role.ADMIN)
         cls.centre = make_centre()
         cls.course = make_course()
-        cls.year = make_academic_year()
+        cls.year = make_academic_year(is_active=True)
         cls.batch = make_batch(cls.centre, cls.course, cls.year, code="2026-A")
 
     def setUp(self):
@@ -615,7 +615,8 @@ class AcademicsHtmxTests(TestCase):
         self.assertEqual(list(response.context["courses"]), [self.inactive_course])
 
     def test_batch_centre_and_academic_year_filters_apply(self):
-        other_year = make_academic_year(label="2027-2028")
+        other_year = make_academic_year(label="2027-2028", is_active=True)
+        inactive_year = make_academic_year(label="2020-2021", is_active=False)
         aluva_batch = make_batch(self.aluva, self.course, other_year, code="ALUVA-A")
 
         response = self.client.get(
@@ -623,6 +624,7 @@ class AcademicsHtmxTests(TestCase):
             {"centre": self.kochi.pk},
         )
         self.assertEqual(list(response.context["batches"]), [self.batch])
+        self.assertNotIn(inactive_year, list(response.context["academic_year_options"]))
 
         response = self.client.get(
             reverse("academics:batch_list"),
