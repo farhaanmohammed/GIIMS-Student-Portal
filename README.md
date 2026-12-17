@@ -12,7 +12,8 @@ with Django, PostgreSQL, HTMX, and Alpine.js.
     course, and batch masters are available at `/academics/`
     (`ADMIN` and `MANAGEMENT` can create, edit, and toggle them; all
     authenticated roles can view them).
--   Create admission-specific fee plans and installment schedules.
+-   Create reusable course fee structures with configurable installments (1 default + add/remove) under `/fees/structures/` (`ADMIN`/`MANAGEMENT`), assign an active fee structure to each course, and automatically snapshot it into an approved student `FeePlan` upon enrollment (blocking enrollment when a course has no active fee structure, while preserving existing students' snapshotted plans if course structures change later).
+-   Manage admission-specific fee plans, versions, and installment schedules under `/fees/plans/`.
 -   Record payments and generate traceable, printable HTML and PDF receipts.
 -   Show student fee ledgers and calculate outstanding/overdue amounts as of any chosen date.
 -   Provide student/admission register, outstanding, overdue, collection, adjustment, and financial audit trail reports with CSV and PDF exports under `/reports/`.

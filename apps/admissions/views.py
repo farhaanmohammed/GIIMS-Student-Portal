@@ -56,7 +56,13 @@ class AdmissionDetailView(LoginRequiredMixin, CentreAccessRequiredMixin, DetailV
     def get_queryset(self):
         accessible_centres = self.request.user.get_accessible_centres()
         return Admission.objects.filter(centre__in=accessible_centres).select_related(
-            "student", "centre", "course", "batch", "academic_year", "enrolled_by"
+            "student",
+            "centre",
+            "course",
+            "course__fee_structure",
+            "batch",
+            "academic_year",
+            "enrolled_by",
         )
 
 
@@ -126,5 +132,8 @@ class EnrollView(LoginRequiredMixin, View):
         except ValueError as exc:
             messages.error(request, str(exc))
         else:
-            messages.success(request, "Student enrolled successfully. Student ID assigned.")
+            messages.success(
+                request,
+                "Student enrolled successfully. Student ID assigned and course fee plan applied.",
+            )
         return redirect("admissions:admission_detail", pk=pk)

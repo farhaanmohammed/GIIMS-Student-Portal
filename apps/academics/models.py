@@ -71,8 +71,9 @@ class Course(TimeStampedModel):
     """
     A portal-wide course master record.
 
-    Fee/pricing templates are intentionally not modelled here; they are
-    deferred pending confirmed financial decisions.
+    An active ``FeeStructure`` may be assigned to a course so that students
+    enrolling in the course automatically receive a snapshotted, approved
+    ``FeePlan``.
     """
 
     code = models.CharField(
@@ -88,6 +89,14 @@ class Course(TimeStampedModel):
         default=12,
         validators=[MinValueValidator(1), MaxValueValidator(120)],
         help_text="Standard course duration in months (1-120).",
+    )
+    fee_structure = models.ForeignKey(
+        "fees.FeeStructure",
+        on_delete=models.PROTECT,
+        null=True,
+        blank=True,
+        related_name="courses",
+        help_text="Active fee structure automatically applied when students enroll in this course.",
     )
     description = models.TextField(blank=True, help_text="Optional course description.")
     is_active = models.BooleanField(

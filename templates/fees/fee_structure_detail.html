@@ -1,0 +1,159 @@
+{% extends "base.html" %}
+{% block title %}{{ fee_structure.code }} - Fee Structure | GIIMS Student Portal{% endblock %}
+{% block content %}
+<div class="max-w-7xl mx-auto space-y-6">
+    {% if messages %}
+        <div class="space-y-2" role="status" aria-live="polite">
+            {% for message in messages %}
+                <div class="rounded-lg border px-4 py-3 text-sm {% if message.tags == 'error' %}border-rose-200 bg-rose-50 text-rose-800{% else %}border-emerald-200 bg-emerald-50 text-emerald-800{% endif %}">
+                    {{ message }}
+                </div>
+            {% endfor %}
+        </div>
+    {% endif %}
+
+    <div class="flex flex-wrap items-start justify-between gap-4">
+        <div>
+            <p class="text-sm text-slate-500">
+                <a href="{% url 'fees:fee_structure_list' %}" class="text-indigo-600 hover:text-indigo-500">Course Fee Structures</a>
+                / {{ fee_structure.code }}
+            </p>
+            <h1 class="mt-1 text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">{{ fee_structure.name }}</h1>
+            <p class="mt-1 text-sm text-slate-500">
+                Code: <span class="font-mono font-semibold text-slate-700">{{ fee_structure.code }}</span>
+                | Applied to {{ applied_plan_count }} student fee plan{{ applied_plan_count|pluralize }}
+            </p>
+        </div>
+        <div class="flex flex-wrap items-center gap-3">
+            {% if fee_structure.is_active %}
+                <span class="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-3 py-1 text-sm font-medium text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
+                    <span class="h-2 w-2 rounded-full bg-emerald-500" aria-hidden="true"></span>
+                    Active
+                </span>
+            {% else %}
+                <span class="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-3 py-1 text-sm font-medium text-slate-600 ring-1 ring-inset ring-slate-500/20">
+                    <span class="h-2 w-2 rounded-full bg-slate-400" aria-hidden="true"></span>
+                    Inactive
+                </span>
+            {% endif %}
+            {% if can_manage_structures %}
+                <a href="{% url 'fees:fee_structure_update' fee_structure.pk %}"
+                   class="rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-xs hover:bg-indigo-500">Edit structure</a>
+                <form method="post" action="{% url 'fees:fee_structure_toggle' fee_structure.pk %}">
+                    {% csrf_token %}
+                    <button type="submit"
+                            class="rounded-lg border px-4 py-2 text-sm font-medium {% if fee_structure.is_active %}border-rose-300 text-rose-700 hover:bg-rose-50{% else %}border-emerald-300 text-emerald-700 hover:bg-emerald-50{% endif %}"
+                            onclick="return confirm('{% if fee_structure.is_active %}Deactivate{% else %}Activate{% endif %} fee structure {{ fee_structure.code }}?');">
+                        {% if fee_structure.is_active %}Deactivate{% else %}Activate{% endif %}
+                    </button>
+                </form>
+            {% endif %}
+        </div>
+    </div>
+
+    <div class="grid grid-cols-1 lg:grid-cols-2 gap-6">
+        <section class="rounded-xl border border-slate-200 bg-white p-6 shadow-xs" aria-labelledby="totals-heading">
+            <h2 id="totals-heading" class="text-lg font-semibold text-slate-900 mb-4">Fee &amp; GST summary</h2>
+            <dl class="grid grid-cols-2 gap-4">
+                <div>
+                    <dt class="text-xs font-medium uppercase tracking-wider text-slate-500">Taxable course fee</dt>
+                    <dd class="mt-1 text-sm font-semibold text-slate-900">{{ fee_structure.course_fee|floatformat:2 }} {{ fee_structure.currency }}</dd>
+                </div>
+                <div>
+                    <dt class="text-xs font-medium uppercase tracking-wider text-slate-500">GST rate</dt>
+                    <dd class="mt-1 text-sm font-semibold text-slate-900">{{ fee_structure.gst_rate|floatformat:2 }}%</dd>
+                </div>
+                <div>
+                    <dt class="text-xs font-medium uppercase tracking-wider text-slate-500">GST amount</dt>
+                    <dd class="mt-1 text-sm font-semibold text-slate-900">{{ fee_structure.gst_amount|floatformat:2 }} {{ fee_structure.currency }}</dd>
+                </div>
+                <div>
+                    <dt class="text-xs font-medium uppercase tracking-wider text-slate-500">Total payable</dt>
+                    <dd class="mt-1 text-base font-bold text-indigo-700">{{ fee_structure.total_payable|floatformat:2 }} {{ fee_structure.currency }}</dd>
+                </div>
+            </dl>
+            {% if fee_structure.notes %}
+                <p class="mt-4 text-sm text-slate-600 whitespace-pre-line border-t border-slate-100 pt-3">{{ fee_structure.notes }}</p>
+            {% endif %}
+            <p class="mt-4 text-xs text-slate-500">
+                Snapshotted onto each student's approved Fee Plan at enrollment. Editing this structure later only affects future enrollments.
+            </p>
+        </section>
+
+        <section class="rounded-xl border border-slate-200 bg-white p-6 shadow-xs" aria-labelledby="courses-heading">
+            <h2 id="courses-heading" class="text-lg font-semibold text-slate-900 mb-4">Assigned courses</h2>
+            {% if assigned_courses %}
+                <ul class="divide-y divide-slate-100 mb-4">
+                    {% for course in assigned_courses %}
+                        <li class="py-2.5 flex items-center justify-between text-sm">
+                            <div>
+                                <span class="font-mono text-xs font-semibold text-slate-900">{{ course.code }}</span>
+                                <span class="ml-2 text-slate-700">{{ course.name }}</span>
+                            </div>
+                            {% if can_manage_structures %}
+                                <a href="{% url 'academics:course_update' course.pk %}" class="text-xs font-medium text-indigo-600 hover:text-indigo-500">Edit course</a>
+                            {% endif %}
+                        </li>
+                    {% endfor %}
+                </ul>
+            {% else %}
+                <p class="text-sm text-slate-500 mb-4">No courses are currently using this fee structure.</p>
+            {% endif %}
+
+            {% if can_manage_structures %}
+                {% if fee_structure.is_active %}
+                    <form method="post" action="{% url 'fees:fee_structure_assign_course' fee_structure.pk %}" class="border-t border-slate-100 pt-4 space-y-3">
+                        {% csrf_token %}
+                        <div>
+                            <label for="{{ assign_form.course.id_for_label }}" class="block text-xs font-semibold uppercase tracking-wider text-slate-700">{{ assign_form.course.label }}</label>
+                            <div class="mt-1.5">{{ assign_form.course }}</div>
+                        </div>
+                        <button type="submit" class="inline-flex justify-center rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-xs hover:bg-indigo-500">
+                            Assign to course
+                        </button>
+                    </form>
+                {% else %}
+                    <p class="text-xs text-amber-700 bg-amber-50 border border-amber-200 rounded-lg px-3 py-2">
+                        Activate this fee structure before assigning it to courses.
+                    </p>
+                {% endif %}
+            {% endif %}
+        </section>
+    </div>
+
+    <section class="rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden" aria-labelledby="components-heading">
+        <div class="px-6 py-4 border-b border-slate-200 flex flex-wrap items-center justify-between gap-2">
+            <h2 id="components-heading" class="text-lg font-semibold text-slate-900">Fee schedule &amp; installments</h2>
+            <p class="text-xs text-slate-500">Application and admission charges are stage-based (undated) and sit inside the total payable.</p>
+        </div>
+        <div class="overflow-x-auto">
+            <table class="min-w-full divide-y divide-slate-200 text-sm">
+                <thead class="bg-slate-50">
+                    <tr>
+                        <th scope="col" class="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">#</th>
+                        <th scope="col" class="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">Category</th>
+                        <th scope="col" class="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">Description</th>
+                        <th scope="col" class="px-5 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-500">Amount</th>
+                        <th scope="col" class="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">Suggested due date</th>
+                    </tr>
+                </thead>
+                <tbody class="divide-y divide-slate-100 bg-white">
+                    {% for component in components %}
+                        <tr>
+                            <td class="px-5 py-3 text-slate-500">{{ component.sequence }}</td>
+                            <td class="px-5 py-3 font-medium text-slate-900">{{ component.get_category_display }}</td>
+                            <td class="px-5 py-3 text-slate-700">{{ component.description }}</td>
+                            <td class="px-5 py-3 text-right font-medium text-slate-900">{{ component.amount|floatformat:2 }}</td>
+                            <td class="px-5 py-3 text-slate-600">{{ component.original_due_date|date:"d M Y"|default:"Stage-based (no date)" }}</td>
+                        </tr>
+                    {% empty %}
+                        <tr>
+                            <td colspan="5" class="px-5 py-4 text-center text-slate-500">No components configured.</td>
+                        </tr>
+                    {% endfor %}
+                </tbody>
+            </table>
+        </div>
+    </section>
+</div>
+{% endblock %}

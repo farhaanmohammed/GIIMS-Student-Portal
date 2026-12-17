@@ -15,11 +15,21 @@ from django.views.generic import DetailView, ListView
 
 from apps.admissions.models import Admission
 from apps.core.permissions import role_required
-from apps.fees.forms import DueDateChangeForm, DueDateDecisionForm, FeePlanForm
+from apps.fees.forms import (
+    CourseInstallmentFormSet,
+    DueDateChangeForm,
+    DueDateDecisionForm,
+    FeePlanForm,
+    FeeStructureCourseAssignForm,
+    FeeStructureForm,
+    default_installment_initial,
+    installment_initial_from_structure,
+)
 from apps.fees.models import (
     DueDateChangeRequest,
     FeeInstallment,
     FeePlan,
+    FeeStructure,
     InstallmentDueDateRevision,
 )
 from apps.fees.selectors import (
@@ -32,15 +42,20 @@ from apps.fees.selectors import (
 from apps.fees.services import (
     apply_due_date_revision,
     approve_fee_plan,
+    assign_fee_structure_to_course,
     cancel_draft_fee_plan,
     create_draft_fee_plan,
     create_fee_plan_version,
+    create_fee_structure,
     decide_due_date_change,
     request_due_date_change,
+    toggle_fee_structure_active,
     update_draft_fee_plan,
+    update_fee_structure,
 )
 
 PAGE_SIZE = 25
+STRUCTURE_MANAGER_ROLES = ("ADMIN", "MANAGEMENT")
 PLAN_EDITOR_ROLES = ("ADMIN", "MANAGEMENT", "ACCOUNTS")
 PLAN_APPROVER_ROLES = ("ADMIN", "MANAGEMENT")
 DUE_DATE_APPLIER_ROLES = ("ADMIN", "MANAGEMENT", "ACCOUNTS")
@@ -54,7 +69,16 @@ def _fee_plans_for_user(user) -> QuerySet[FeePlan]:
         "admission__centre",
         "admission__course",
         "admission__batch",
+        "source_structure",
         "approved_by",
+    )
+
+
+def _can_manage_structures(user) -> bool:
+    """Presentation helper only; services enforce writes."""
+    return bool(
+        user.is_authenticated
+        and (user.is_superuser or getattr(user, "role", None) in STRUCTURE_MANAGER_ROLES)
     )
 
 
@@ -510,3 +534,235 @@ class DueDateRequestDecideView(LoginRequiredMixin, RoleRequiredViewMixin, PostOn
             outcome = "approved" if form.cleaned_data["decision"] == "approve" else "rejected"
             messages.success(request, f"Due-date change request {outcome}.")
         return redirect(reverse("fees:due_date_request_list"))
+
+
+class FeeStructureListView(LoginRequiredMixin, ListView):
+    model = FeeStructure
+    template_name = "fees/fee_structure_list.html"
+    partial_template_name = "fees/partials/_fee_structure_table.html"
+    context_object_name = "fee_structures"
+    paginate_by = PAGE_SIZE
+
+    def get_filters(self) -> dict[str, str]:
+        cached = getattr(self, "_filters", None)
+        if cached is not None:
+            return cached
+        is_active = self.request.GET.get("is_active", "")
+        filters = {
+            "q": (self.request.GET.get("q") or "").strip()[:100],
+            "is_active": is_active if is_active in {"1", "0"} else "",
+        }
+        self._filters = filters
+        return filters
+
+    def get_queryset(self) -> QuerySet[FeeStructure]:
+        qs = FeeStructure.objects.select_related("created_by", "updated_by").prefetch_related(
+            "courses"
+        )
+        filters = self.get_filters()
+        if filters["q"]:
+            qs = qs.filter(Q(code__icontains=filters["q"]) | Q(name__icontains=filters["q"]))
+        if filters["is_active"]:
+            qs = qs.filter(is_active=filters["is_active"] == "1")
+        return qs.order_by("code")
+
+    def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
+        context = super().get_context_data(**kwargs)
+        context["filters"] = self.get_filters()
+        context["querystring"] = _urlencode_filters(context["filters"])
+        context["can_manage_structures"] = _can_manage_structures(self.request.user)
+        page_obj = context.get("page_obj")
+        if page_obj is not None:
+            context["total_count"] = page_obj.paginator.count
+            context["page_range"] = page_obj.paginator.get_elided_page_range(page_obj.number)
+        else:
+            context["total_count"] = 0
+            context["page_range"] = []
+        return context
+
+    def get_template_names(self) -> list[str]:
+        if self.partial_template_name and self.request.headers.get("HX-Request"):
+            return [self.partial_template_name]
+        return [self.template_name]
+
+
+class FeeStructureDetailView(LoginRequiredMixin, DetailView):
+    model = FeeStructure
+    template_name = "fees/fee_structure_detail.html"
+    context_object_name = "fee_structure"
+
+    def get_queryset(self) -> QuerySet[FeeStructure]:
+        return FeeStructure.objects.select_related("created_by", "updated_by").prefetch_related(
+            "components", "courses"
+        )
+
+    def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
+        context = super().get_context_data(**kwargs)
+        structure = self.object
+        context.update(
+            {
+                "components": structure.components.all(),
+                "assigned_courses": structure.courses.order_by("code"),
+                "applied_plan_count": structure.applied_fee_plans.count(),
+                "can_manage_structures": _can_manage_structures(self.request.user),
+                "assign_form": FeeStructureCourseAssignForm(),
+            }
+        )
+        return context
+
+
+class FeeStructureCreateView(LoginRequiredMixin, RoleRequiredViewMixin, View):
+    template_name = "fees/fee_structure_form.html"
+    allowed_roles = STRUCTURE_MANAGER_ROLES
+
+    def _render(
+        self,
+        request: HttpRequest,
+        form: FeeStructureForm,
+        installment_formset,
+    ) -> HttpResponse:
+        return render(
+            request,
+            self.template_name,
+            {
+                "form": form,
+                "installment_formset": installment_formset,
+                "is_create": True,
+            },
+        )
+
+    def get(self, request: HttpRequest) -> HttpResponse:
+        return self._render(
+            request,
+            FeeStructureForm(),
+            CourseInstallmentFormSet(
+                prefix="installments",
+                initial=default_installment_initial(),
+            ),
+        )
+
+    def post(self, request: HttpRequest) -> HttpResponse:
+        form = FeeStructureForm(request.POST)
+        installment_formset = CourseInstallmentFormSet(request.POST, prefix="installments")
+        if not (form.is_valid() and installment_formset.is_valid()):
+            return self._render(request, form, installment_formset)
+
+        try:
+            structure = create_fee_structure(
+                code=form.cleaned_data["code"],
+                name=form.cleaned_data["name"],
+                course_fee=form.cleaned_data["course_fee"],
+                gst_rate=form.cleaned_data["gst_rate"],
+                components=form.components(installment_formset),
+                actor=request.user,
+                notes=form.cleaned_data["notes"],
+                is_active=form.cleaned_data["is_active"],
+            )
+        except ValueError as exc:
+            form.add_error(None, str(exc))
+            return self._render(request, form, installment_formset)
+
+        messages.success(request, f'Fee structure "{structure.code}" created.')
+        return redirect("fees:fee_structure_detail", pk=structure.pk)
+
+
+class FeeStructureUpdateView(LoginRequiredMixin, RoleRequiredViewMixin, View):
+    template_name = "fees/fee_structure_form.html"
+    allowed_roles = STRUCTURE_MANAGER_ROLES
+
+    def _get_structure(self, pk: int) -> FeeStructure:
+        return get_object_or_404(FeeStructure.objects.prefetch_related("components"), pk=pk)
+
+    def _render(
+        self,
+        request: HttpRequest,
+        structure: FeeStructure,
+        form: FeeStructureForm,
+        installment_formset,
+    ) -> HttpResponse:
+        return render(
+            request,
+            self.template_name,
+            {
+                "fee_structure": structure,
+                "form": form,
+                "installment_formset": installment_formset,
+                "is_create": False,
+            },
+        )
+
+    def get(self, request: HttpRequest, pk: int) -> HttpResponse:
+        structure = self._get_structure(pk)
+        return self._render(
+            request,
+            structure,
+            FeeStructureForm(structure=structure),
+            CourseInstallmentFormSet(
+                prefix="installments",
+                initial=installment_initial_from_structure(structure),
+            ),
+        )
+
+    def post(self, request: HttpRequest, pk: int) -> HttpResponse:
+        structure = self._get_structure(pk)
+        form = FeeStructureForm(request.POST, structure=structure)
+        installment_formset = CourseInstallmentFormSet(request.POST, prefix="installments")
+        if not (form.is_valid() and installment_formset.is_valid()):
+            return self._render(request, structure, form, installment_formset)
+
+        try:
+            structure = update_fee_structure(
+                structure,
+                code=form.cleaned_data["code"],
+                name=form.cleaned_data["name"],
+                course_fee=form.cleaned_data["course_fee"],
+                gst_rate=form.cleaned_data["gst_rate"],
+                components=form.components(installment_formset),
+                notes=form.cleaned_data["notes"],
+                is_active=form.cleaned_data["is_active"],
+                actor=request.user,
+            )
+        except ValueError as exc:
+            form.add_error(None, str(exc))
+            return self._render(request, structure, form, installment_formset)
+
+        messages.success(
+            request,
+            f'Fee structure "{structure.code}" updated. Existing enrolled students keep '
+            "their snapshotted fee plans.",
+        )
+        return redirect("fees:fee_structure_detail", pk=structure.pk)
+
+
+class FeeStructureToggleView(LoginRequiredMixin, RoleRequiredViewMixin, PostOnlyMixin, View):
+    allowed_roles = STRUCTURE_MANAGER_ROLES
+
+    def post(self, request: HttpRequest, pk: int) -> HttpResponse:
+        structure = get_object_or_404(FeeStructure, pk=pk)
+        structure = toggle_fee_structure_active(structure, actor=request.user)
+        state = "activated" if structure.is_active else "deactivated"
+        messages.success(request, f'Fee structure "{structure.code}" {state}.')
+        return redirect("fees:fee_structure_detail", pk=structure.pk)
+
+
+class FeeStructureAssignCourseView(LoginRequiredMixin, RoleRequiredViewMixin, PostOnlyMixin, View):
+    allowed_roles = STRUCTURE_MANAGER_ROLES
+
+    def post(self, request: HttpRequest, pk: int) -> HttpResponse:
+        structure = get_object_or_404(FeeStructure, pk=pk)
+        form = FeeStructureCourseAssignForm(request.POST)
+        if not form.is_valid():
+            messages.error(request, "Select a valid active course to assign.")
+            return redirect("fees:fee_structure_detail", pk=structure.pk)
+
+        course = form.cleaned_data["course"]
+        try:
+            assign_fee_structure_to_course(course, structure, actor=request.user)
+        except ValueError as exc:
+            messages.error(request, str(exc))
+        else:
+            messages.success(
+                request,
+                f'Fee structure "{structure.code}" assigned to course {course.code}.',
+            )
+        return redirect("fees:fee_structure_detail", pk=structure.pk)

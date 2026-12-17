@@ -1,0 +1,139 @@
+{% if fee_structures %}
+    <div class="flex flex-wrap items-center justify-between gap-2 border-b border-slate-100 px-5 py-3">
+        <p class="text-xs text-slate-500">
+            Showing <strong class="font-semibold text-slate-700">{{ page_obj.start_index }}&ndash;{{ page_obj.end_index }}</strong>
+            of <strong class="font-semibold text-slate-700">{{ total_count }}</strong> fee structure{{ total_count|pluralize }}
+        </p>
+    </div>
+
+    <div class="overflow-x-auto">
+        <table class="min-w-full divide-y divide-slate-200 text-sm">
+            <caption class="sr-only">Course fee structures, totals, assigned courses, and status</caption>
+            <thead class="bg-slate-50">
+                <tr>
+                    <th scope="col" class="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">Code</th>
+                    <th scope="col" class="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">Name</th>
+                    <th scope="col" class="px-5 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-500">Total Payable</th>
+                    <th scope="col" class="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">Assigned Courses</th>
+                    <th scope="col" class="px-5 py-3 text-left text-xs font-semibold uppercase tracking-wider text-slate-500">Status</th>
+                    <th scope="col" class="px-5 py-3 text-right text-xs font-semibold uppercase tracking-wider text-slate-500">Actions</th>
+                </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100 bg-white">
+                {% for structure in fee_structures %}
+                    <tr class="hover:bg-slate-50/60">
+                        <td class="whitespace-nowrap px-5 py-3 font-mono text-xs font-semibold text-slate-900">
+                            <a href="{% url 'fees:fee_structure_detail' structure.pk %}" class="text-indigo-600 hover:text-indigo-500">
+                                {{ structure.code }}
+                            </a>
+                        </td>
+                        <td class="px-5 py-3">
+                            <a href="{% url 'fees:fee_structure_detail' structure.pk %}" class="font-medium text-slate-900 hover:text-indigo-600">
+                                {{ structure.name }}
+                            </a>
+                            <p class="mt-0.5 text-xs text-slate-500">
+                                Fee {{ structure.course_fee|floatformat:2 }} + GST {{ structure.gst_rate|floatformat:2 }}% ({{ structure.gst_amount|floatformat:2 }})
+                            </p>
+                        </td>
+                        <td class="whitespace-nowrap px-5 py-3 text-right font-semibold text-slate-900">
+                            {{ structure.total_payable|floatformat:2 }} {{ structure.currency }}
+                        </td>
+                        <td class="px-5 py-3 text-xs text-slate-600">
+                            {% with courses=structure.courses.all %}
+                                {% if courses %}
+                                    <div class="flex flex-wrap gap-1">
+                                        {% for course in courses %}
+                                            <span class="inline-flex items-center rounded-md bg-indigo-50 px-2 py-0.5 font-mono text-xs font-medium text-indigo-700 ring-1 ring-inset ring-indigo-600/20">
+                                                {{ course.code }}
+                                            </span>
+                                        {% endfor %}
+                                    </div>
+                                {% else %}
+                                    <span class="text-slate-400">Not assigned</span>
+                                {% endif %}
+                            {% endwith %}
+                        </td>
+                        <td class="whitespace-nowrap px-5 py-3">
+                            {% if structure.is_active %}
+                                <span class="inline-flex items-center gap-1.5 rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
+                                    <span class="h-1.5 w-1.5 rounded-full bg-emerald-500" aria-hidden="true"></span>
+                                    Active
+                                </span>
+                            {% else %}
+                                <span class="inline-flex items-center gap-1.5 rounded-full bg-slate-100 px-2.5 py-0.5 text-xs font-medium text-slate-600 ring-1 ring-inset ring-slate-500/20">
+                                    <span class="h-1.5 w-1.5 rounded-full bg-slate-400" aria-hidden="true"></span>
+                                    Inactive
+                                </span>
+                            {% endif %}
+                        </td>
+                        <td class="whitespace-nowrap px-5 py-3 text-right">
+                            <div class="inline-flex items-center gap-3">
+                                <a href="{% url 'fees:fee_structure_detail' structure.pk %}"
+                                   class="text-sm font-medium text-slate-700 hover:text-indigo-600">View</a>
+                                {% if can_manage_structures %}
+                                    <a href="{% url 'fees:fee_structure_update' structure.pk %}"
+                                       class="text-sm font-medium text-indigo-600 hover:text-indigo-500">Edit</a>
+                                {% endif %}
+                            </div>
+                        </td>
+                    </tr>
+                {% endfor %}
+            </tbody>
+        </table>
+    </div>
+{% else %}
+    <div class="px-6 py-12 text-center">
+        {% if filters.q or filters.is_active %}
+            <h3 class="text-sm font-semibold text-slate-900">No fee structures match your filters</h3>
+            <p class="mt-1 text-sm text-slate-500">Try a different search term or status.</p>
+            <a href="{% url 'fees:fee_structure_list' %}" class="mt-4 inline-flex items-center text-sm font-medium text-indigo-600 hover:text-indigo-500">Clear filters</a>
+        {% else %}
+            <h3 class="text-sm font-semibold text-slate-900">No fee structures yet</h3>
+            <p class="mt-1 text-sm text-slate-500">Create a fee structure and assign it to a course so enrolling students receive it automatically.</p>
+            {% if can_manage_structures %}
+                <a href="{% url 'fees:fee_structure_create' %}"
+                   class="mt-4 inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2 text-sm font-semibold text-white shadow-xs hover:bg-indigo-500 transition-colors">
+                    New fee structure
+                </a>
+            {% endif %}
+        {% endif %}
+    </div>
+{% endif %}
+
+{% if is_paginated %}
+    <nav aria-label="Fee structure pagination" class="flex flex-wrap items-center justify-between gap-3 border-t border-slate-100 px-5 py-3">
+        <p class="text-xs text-slate-500">Page {{ page_obj.number }} of {{ page_obj.paginator.num_pages }}</p>
+        <div class="flex items-center gap-1">
+            {% if page_obj.has_previous %}
+                <a href="?{% if querystring %}{{ querystring }}&amp;{% endif %}page={{ page_obj.previous_page_number }}"
+                   hx-get="?{% if querystring %}{{ querystring }}&amp;{% endif %}page={{ page_obj.previous_page_number }}"
+                   hx-target="#fee-structure-table" hx-swap="innerHTML" hx-push-url="true"
+                   class="rounded-md px-3 py-1.5 text-xs font-medium text-slate-600 ring-1 ring-inset ring-slate-300 hover:bg-slate-50">Previous</a>
+            {% else %}
+                <span class="rounded-md px-3 py-1.5 text-xs font-medium text-slate-300 ring-1 ring-inset ring-slate-200">Previous</span>
+            {% endif %}
+
+            {% for number in page_range %}
+                {% if number == page_obj.paginator.ELLIPSIS %}
+                    <span class="px-2 text-xs text-slate-400" aria-hidden="true">&hellip;</span>
+                {% elif number == page_obj.number %}
+                    <span aria-current="page" class="rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white">{{ number }}</span>
+                {% else %}
+                    <a href="?{% if querystring %}{{ querystring }}&amp;{% endif %}page={{ number }}"
+                       hx-get="?{% if querystring %}{{ querystring }}&amp;{% endif %}page={{ number }}"
+                       hx-target="#fee-structure-table" hx-swap="innerHTML" hx-push-url="true"
+                       class="rounded-md px-3 py-1.5 text-xs font-medium text-slate-600 ring-1 ring-inset ring-slate-300 hover:bg-slate-50">{{ number }}</a>
+                {% endif %}
+            {% endfor %}
+
+            {% if page_obj.has_next %}
+                <a href="?{% if querystring %}{{ querystring }}&amp;{% endif %}page={{ page_obj.next_page_number }}"
+                   hx-get="?{% if querystring %}{{ querystring }}&amp;{% endif %}page={{ page_obj.next_page_number }}"
+                   hx-target="#fee-structure-table" hx-swap="innerHTML" hx-push-url="true"
+                   class="rounded-md px-3 py-1.5 text-xs font-medium text-slate-600 ring-1 ring-inset ring-slate-300 hover:bg-slate-50">Next</a>
+            {% else %}
+                <span class="rounded-md px-3 py-1.5 text-xs font-medium text-slate-300 ring-1 ring-inset ring-slate-200">Next</span>
+            {% endif %}
+        </div>
+    </nav>
+{% endif %}

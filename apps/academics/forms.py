@@ -2,9 +2,11 @@ from typing import Any, ClassVar
 
 from django import forms
 from django.core.exceptions import ValidationError
+from django.db.models import Q
 
 from apps.academics.models import COURSE_CODE_VALIDATOR, AcademicYear, Batch, Course
 from apps.centres.models import Centre
+from apps.fees.models import FeeStructure
 
 INPUT_CLASSES = (
     "block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-slate-900 "
@@ -86,7 +88,14 @@ class CourseForm(forms.ModelForm):
 
     class Meta:
         model = Course
-        fields = ("code", "name", "duration_months", "description", "is_active")
+        fields = (
+            "code",
+            "name",
+            "duration_months",
+            "fee_structure",
+            "description",
+            "is_active",
+        )
         widgets: ClassVar[dict[str, Any]] = {
             "name": forms.TextInput(
                 attrs={
@@ -98,15 +107,34 @@ class CourseForm(forms.ModelForm):
             "duration_months": forms.NumberInput(
                 attrs={"class": INPUT_CLASSES, "min": 1, "max": 120}
             ),
+            "fee_structure": forms.Select(attrs={"class": INPUT_CLASSES}),
             "description": forms.Textarea(attrs={"class": INPUT_CLASSES, "rows": 3}),
             "is_active": forms.CheckboxInput(attrs={"class": CHECKBOX_CLASSES}),
         }
         labels: ClassVar[dict[str, str]] = {
             "name": "Course name",
             "duration_months": "Duration (months)",
+            "fee_structure": "Fee structure",
             "description": "Description",
             "is_active": "Active for new batches and admissions",
         }
+        help_texts: ClassVar[dict[str, str]] = {
+            "fee_structure": (
+                "Active fee structure automatically applied to students enrolling in this course."
+            ),
+        }
+
+    def __init__(self, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        fee_structure_field = self.fields["fee_structure"]
+        fee_structure_field.required = False
+        fee_structure_field.empty_label = "— Not assigned —"
+        qs = FeeStructure.objects.filter(is_active=True)
+        if self.instance.pk and self.instance.fee_structure_id:
+            qs = FeeStructure.objects.filter(
+                Q(is_active=True) | Q(pk=self.instance.fee_structure_id)
+            )
+        fee_structure_field.queryset = qs.order_by("code")
 
     def clean_code(self) -> str:
         value = (self.cleaned_data.get("code") or "").strip().upper()
@@ -115,6 +143,15 @@ class CourseForm(forms.ModelForm):
         except ValidationError as exc:
             raise forms.ValidationError(exc.messages) from exc
         return value
+
+    def clean_fee_structure(self) -> FeeStructure | None:
+        structure = self.cleaned_data.get("fee_structure")
+        if structure is not None and not structure.is_active:
+            if not (self.instance.pk and self.instance.fee_structure_id == structure.pk):
+                raise forms.ValidationError(
+                    "Only an active fee structure can be assigned to a course."
+                )
+        return structure
 
 
 class BatchForm(forms.ModelForm):

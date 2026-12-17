@@ -4,6 +4,8 @@ from apps.fees.models import (
     DueDateChangeRequest,
     FeeInstallment,
     FeePlan,
+    FeeStructure,
+    FeeStructureComponent,
     InstallmentDueDateRevision,
 )
 
@@ -23,6 +25,39 @@ class ReadOnlyAdmin(admin.ModelAdmin):
 
     def has_delete_permission(self, request, obj=None):
         return False
+
+
+@admin.register(FeeStructure)
+class FeeStructureAdmin(ReadOnlyAdmin):
+    list_display = (
+        "code",
+        "name",
+        "course_fee",
+        "gst_rate",
+        "gst_amount",
+        "total_payable",
+        "is_active",
+        "updated_at",
+    )
+    list_filter = ("is_active", "currency")
+    search_fields = ("code", "name")
+    list_select_related = ("created_by", "updated_by")
+    ordering = ("code",)
+
+
+@admin.register(FeeStructureComponent)
+class FeeStructureComponentAdmin(ReadOnlyAdmin):
+    list_display = (
+        "fee_structure",
+        "sequence",
+        "category",
+        "description",
+        "amount",
+        "original_due_date",
+    )
+    list_filter = ("category",)
+    search_fields = ("description", "fee_structure__code", "fee_structure__name")
+    list_select_related = ("fee_structure",)
 
 
 @admin.register(FeePlan)

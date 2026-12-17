@@ -80,77 +80,25 @@
       <h2 class="text-lg font-medium text-gray-900 mb-1">Course installments</h2>
       <p class="mb-4 text-sm text-gray-500">Each course installment carries a suggested due date. Due dates are targets only; no payment is ever blocked for being overdue.</p>
       <div class="space-y-4">
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div class="sm:col-span-2">
-            <label for="{{ form.course_1_description.id_for_label }}" class="block text-sm font-medium text-gray-700">{{ form.course_1_description.label }}</label>
-            {{ form.course_1_description }}
+        {% for group in form.course_installment_field_groups %}
+          <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
+            <div class="sm:col-span-2">
+              <label for="{{ group.description.id_for_label }}" class="block text-sm font-medium text-gray-700">{{ group.description.label }}</label>
+              {{ group.description }}
+            </div>
+            <div>
+              <label for="{{ group.amount.id_for_label }}" class="block text-sm font-medium text-gray-700">{{ group.amount.label }}</label>
+              {{ group.amount }}
+            </div>
+            <div>
+              <label for="{{ group.due_date.id_for_label }}" class="block text-sm font-medium text-gray-700">{{ group.due_date.label }}</label>
+              {{ group.due_date }}
+            </div>
           </div>
-          <div>
-            <label for="{{ form.course_1_amount.id_for_label }}" class="block text-sm font-medium text-gray-700">{{ form.course_1_amount.label }}</label>
-            {{ form.course_1_amount }}
-          </div>
-          <div>
-            <label for="{{ form.course_1_due_date.id_for_label }}" class="block text-sm font-medium text-gray-700">{{ form.course_1_due_date.label }}</label>
-            {{ form.course_1_due_date }}
-          </div>
-        </div>
-        {% for error in form.course_1_description.errors %}<p class="text-sm text-red-700">{{ error }}</p>{% endfor %}
-        {% for error in form.course_1_amount.errors %}<p class="text-sm text-red-700">{{ error }}</p>{% endfor %}
-        {% for error in form.course_1_due_date.errors %}<p class="text-sm text-red-700">{{ error }}</p>{% endfor %}
-
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div class="sm:col-span-2">
-            <label for="{{ form.course_2_description.id_for_label }}" class="block text-sm font-medium text-gray-700">{{ form.course_2_description.label }}</label>
-            {{ form.course_2_description }}
-          </div>
-          <div>
-            <label for="{{ form.course_2_amount.id_for_label }}" class="block text-sm font-medium text-gray-700">{{ form.course_2_amount.label }}</label>
-            {{ form.course_2_amount }}
-          </div>
-          <div>
-            <label for="{{ form.course_2_due_date.id_for_label }}" class="block text-sm font-medium text-gray-700">{{ form.course_2_due_date.label }}</label>
-            {{ form.course_2_due_date }}
-          </div>
-        </div>
-        {% for error in form.course_2_description.errors %}<p class="text-sm text-red-700">{{ error }}</p>{% endfor %}
-        {% for error in form.course_2_amount.errors %}<p class="text-sm text-red-700">{{ error }}</p>{% endfor %}
-        {% for error in form.course_2_due_date.errors %}<p class="text-sm text-red-700">{{ error }}</p>{% endfor %}
-
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div class="sm:col-span-2">
-            <label for="{{ form.course_3_description.id_for_label }}" class="block text-sm font-medium text-gray-700">{{ form.course_3_description.label }}</label>
-            {{ form.course_3_description }}
-          </div>
-          <div>
-            <label for="{{ form.course_3_amount.id_for_label }}" class="block text-sm font-medium text-gray-700">{{ form.course_3_amount.label }}</label>
-            {{ form.course_3_amount }}
-          </div>
-          <div>
-            <label for="{{ form.course_3_due_date.id_for_label }}" class="block text-sm font-medium text-gray-700">{{ form.course_3_due_date.label }}</label>
-            {{ form.course_3_due_date }}
-          </div>
-        </div>
-        {% for error in form.course_3_description.errors %}<p class="text-sm text-red-700">{{ error }}</p>{% endfor %}
-        {% for error in form.course_3_amount.errors %}<p class="text-sm text-red-700">{{ error }}</p>{% endfor %}
-        {% for error in form.course_3_due_date.errors %}<p class="text-sm text-red-700">{{ error }}</p>{% endfor %}
-
-        <div class="grid grid-cols-1 sm:grid-cols-3 gap-4">
-          <div class="sm:col-span-2">
-            <label for="{{ form.course_4_description.id_for_label }}" class="block text-sm font-medium text-gray-700">{{ form.course_4_description.label }}</label>
-            {{ form.course_4_description }}
-          </div>
-          <div>
-            <label for="{{ form.course_4_amount.id_for_label }}" class="block text-sm font-medium text-gray-700">{{ form.course_4_amount.label }}</label>
-            {{ form.course_4_amount }}
-          </div>
-          <div>
-            <label for="{{ form.course_4_due_date.id_for_label }}" class="block text-sm font-medium text-gray-700">{{ form.course_4_due_date.label }}</label>
-            {{ form.course_4_due_date }}
-          </div>
-        </div>
-        {% for error in form.course_4_description.errors %}<p class="text-sm text-red-700">{{ error }}</p>{% endfor %}
-        {% for error in form.course_4_amount.errors %}<p class="text-sm text-red-700">{{ error }}</p>{% endfor %}
-        {% for error in form.course_4_due_date.errors %}<p class="text-sm text-red-700">{{ error }}</p>{% endfor %}
+          {% for error in group.description.errors %}<p class="text-sm text-red-700">{{ error }}</p>{% endfor %}
+          {% for error in group.amount.errors %}<p class="text-sm text-red-700">{{ error }}</p>{% endfor %}
+          {% for error in group.due_date.errors %}<p class="text-sm text-red-700">{{ error }}</p>{% endfor %}
+        {% endfor %}
       </div>
     </section>
 
