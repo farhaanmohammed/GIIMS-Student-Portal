@@ -5,6 +5,7 @@ from django.utils import timezone
 
 from apps.academics.models import AcademicYear, Batch, Course
 from apps.accounts.models import User
+from apps.admissions.forms import AdmissionEnquiryForm
 from apps.admissions.models import Admission
 from apps.admissions.services import enroll_admission
 from apps.centres.models import Centre
@@ -342,3 +343,114 @@ class AdmissionPermissionTests(Phase3TestBase):
 
         self.assertEqual(response.status_code, 302)
         self.assertIn(reverse("login"), response.url)
+
+
+class ActiveDropdownOptionsTests(Phase3TestBase):
+    """Deactivated courses, batches, academic years, and centres never appear in dropdowns."""
+
+    def test_admission_enquiry_form_excludes_deactivated_items_and_restores_on_activation(self):
+        inactive_centre = Centre.objects.create(code="OLD", name="Closed Centre", is_active=False)
+        inactive_year = AcademicYear.objects.create(
+            label="2020-2021",
+            start_date=self.academic_year.start_date,
+            end_date=self.academic_year.end_date,
+            is_active=False,
+        )
+        inactive_course = Course.objects.create(
+            code="INACT", name="Deactivated Course", duration_months=6, is_active=False
+        )
+        inactive_batch = Batch.objects.create(
+            centre=self.centre,
+            course=self.course,
+            academic_year=self.academic_year,
+            code="INB",
+            start_date=self.batch.start_date,
+            end_date=self.batch.end_date,
+            is_active=False,
+        )
+        batch_under_inactive_course = Batch.objects.create(
+            centre=self.centre,
+            course=inactive_course,
+            academic_year=self.academic_year,
+            code="BIC",
+            start_date=self.batch.start_date,
+            end_date=self.batch.end_date,
+            is_active=True,
+        )
+        batch_under_inactive_year = Batch.objects.create(
+            centre=self.centre,
+            course=self.course,
+            academic_year=inactive_year,
+            code="BIY",
+            start_date=self.batch.start_date,
+            end_date=self.batch.end_date,
+            is_active=True,
+        )
+
+        form = AdmissionEnquiryForm(user=self.admin)
+        self.assertEqual(list(form.fields["course"].queryset), [self.course])
+        self.assertEqual(list(form.fields["academic_year"].queryset), [self.academic_year])
+        self.assertEqual(list(form.fields["batch"].queryset), [self.batch])
+        self.assertNotIn(inactive_centre, list(form.fields["centre"].queryset))
+        self.assertNotIn(inactive_batch, list(form.fields["batch"].queryset))
+        self.assertNotIn(batch_under_inactive_course, list(form.fields["batch"].queryset))
+        self.assertNotIn(batch_under_inactive_year, list(form.fields["batch"].queryset))
+
+        # Submitting deactivated IDs is rejected server-side.
+        bad_course = AdmissionEnquiryForm(
+            data={
+                "centre": self.centre.pk,
+                "course": inactive_course.pk,
+                "batch": batch_under_inactive_course.pk,
+                "academic_year": self.academic_year.pk,
+            },
+            user=self.admin,
+        )
+        self.assertFalse(bad_course.is_valid())
+        self.assertIn("course", bad_course.errors)
+        self.assertIn("batch", bad_course.errors)
+
+        bad_batch = AdmissionEnquiryForm(
+            data={
+                "centre": self.centre.pk,
+                "course": self.course.pk,
+                "batch": inactive_batch.pk,
+                "academic_year": self.academic_year.pk,
+            },
+            user=self.admin,
+        )
+        self.assertFalse(bad_batch.is_valid())
+        self.assertIn("batch", bad_batch.errors)
+
+        # Reactivating course and batch makes them selectable again.
+        inactive_course.is_active = True
+        inactive_course.save(update_fields=["is_active"])
+        inactive_batch.is_active = True
+        inactive_batch.save(update_fields=["is_active"])
+
+        reactivated = AdmissionEnquiryForm(user=self.admin)
+        self.assertIn(inactive_course, list(reactivated.fields["course"].queryset))
+        self.assertIn(inactive_batch, list(reactivated.fields["batch"].queryset))
+        self.assertIn(batch_under_inactive_course, list(reactivated.fields["batch"].queryset))
+
+    def test_enquiry_create_view_hides_deactivated_course_and_batch_in_rendered_html(self):
+        Course.objects.create(
+            code="HID-CRS", name="Hidden Course", duration_months=6, is_active=False
+        )
+        Batch.objects.create(
+            centre=self.centre,
+            course=self.course,
+            academic_year=self.academic_year,
+            code="HID-BAT",
+            start_date=self.batch.start_date,
+            end_date=self.batch.end_date,
+            is_active=False,
+        )
+        self.client.force_login(self.admissions_user)
+
+        response = self.client.get(reverse("admissions:enquiry_create"))
+        self.assertEqual(response.status_code, 200)
+        self.assertContains(response, self.course.code)
+        self.assertContains(response, self.batch.code)
+        self.assertNotContains(response, "HID-CRS")
+        self.assertNotContains(response, "HID-BAT")

@@ -478,6 +478,13 @@ class FeeStructureViewAndFormTests(FeeTestBase):
         self.assertFalse(bad_form.is_valid())
         self.assertIn("fee_structure", bad_form.errors)
 
+        # Even when editing a course whose structure was later deactivated,
+        # the deactivated structure is no longer offered as an option.
+        active.is_active = False
+        active.save(update_fields=["is_active"])
+        edit_form = CourseForm(instance=course)
+        self.assertNotIn(active, list(edit_form.fields["fee_structure"].queryset))
+
     def test_enroll_view_blocks_missing_structure_and_shows_error_message(self):
         admission = self.make_admission(status=Admission.Status.ENQUIRED)
         self.client.force_login(self.admissions)

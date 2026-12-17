@@ -183,7 +183,7 @@ class BatchFormTests(TestCase):
         cls.kochi = make_centre()
         cls.aluva = make_centre(code="AVM-02", name="Aluva Campus")
         cls.course = make_course()
-        cls.year = make_academic_year()
+        cls.year = make_academic_year(is_active=True)
         cls.batch = make_batch(cls.kochi, cls.course, cls.year, code="2026-A")
         cls.scoped_user = make_user(username="forms_scoped_clerk", role=User.Role.ADMISSIONS)
         cls.scoped_user.centres.add(cls.kochi)
@@ -302,6 +302,36 @@ class BatchFormTests(TestCase):
         form = BatchForm(user=self.scoped_user)
 
         self.assertEqual(form.initial.get("centre"), self.kochi.pk)
+
+    def test_deactivated_course_and_academic_year_are_excluded_and_rejected(self):
+        inactive_course = make_course(code="OLD-01", name="Old Course", is_active=False)
+        inactive_year = make_academic_year(label="2020-2021", is_active=False)
+
+        form = BatchForm(user=self.manager)
+        self.assertNotIn(inactive_course, list(form.fields["course"].queryset))
+        self.assertNotIn(inactive_year, list(form.fields["academic_year"].queryset))
+
+        bad_course_form = BatchForm(
+            data=self._data(code="2026-X", course=inactive_course.pk), user=self.manager
+        )
+        self.assertFalse(bad_course_form.is_valid())
+        self.assertIn("course", bad_course_form.errors)
+
+        bad_year_form = BatchForm(
+            data=self._data(code="2026-Y", academic_year=inactive_year.pk), user=self.manager
+        )
+        self.assertFalse(bad_year_form.is_valid())
+        self.assertIn("academic_year", bad_year_form.errors)
+
+        # Reactivating makes them available again.
+        inactive_course.is_active = True
+        inactive_course.save(update_fields=["is_active"])
+        inactive_year.is_active = True
+        inactive_year.save(update_fields=["is_active"])
+
+        reactivated_form = BatchForm(user=self.manager)
+        self.assertIn(inactive_course, list(reactivated_form.fields["course"].queryset))
+        self.assertIn(inactive_year, list(reactivated_form.fields["academic_year"].queryset))
 
 
 class FormWidgetStylingTests(TestCase):

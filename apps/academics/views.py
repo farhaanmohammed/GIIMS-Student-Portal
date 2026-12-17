@@ -248,7 +248,10 @@ class BatchListView(AcademicsListView):
             and self.request.user.get_accessible_centres().filter(pk=centre).exists()
         ):
             filters["centre"] = str(centre)
-        if academic_year is not None and AcademicYear.objects.filter(pk=academic_year).exists():
+        if (
+            academic_year is not None
+            and AcademicYear.objects.filter(pk=academic_year, is_active=True).exists()
+        ):
             filters["academic_year"] = str(academic_year)
 
         self._filters = filters
@@ -270,7 +273,7 @@ class BatchListView(AcademicsListView):
     def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
         context = super().get_context_data(**kwargs)
         context["centre_options"] = self.request.user.get_accessible_centres()
-        context["academic_year_options"] = AcademicYear.objects.all()
+        context["academic_year_options"] = AcademicYear.objects.filter(is_active=True)
         return context
 
 

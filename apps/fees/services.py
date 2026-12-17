@@ -361,6 +361,8 @@ def assign_fee_structure_to_course(
 
     course = Course.objects.select_for_update().get(pk=course.pk)
     if fee_structure is not None:
+        if not course.is_active:
+            raise ValueError("Only an active course can be assigned a fee structure.")
         fee_structure = FeeStructure.objects.get(pk=fee_structure.pk)
         if not fee_structure.is_active:
             raise ValueError("Only an active fee structure can be assigned to a course.")
