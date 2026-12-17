@@ -13,9 +13,10 @@ class AcademicYearAdmin(admin.ModelAdmin):
 
 @admin.register(Course)
 class CourseAdmin(admin.ModelAdmin):
-    list_display = ("code", "name", "duration_months", "is_active", "created_at")
+    list_display = ("code", "name", "duration_months", "fee_structure", "is_active", "created_at")
     list_filter = ("is_active", "duration_months")
     search_fields = ("code", "name", "description")
+    list_select_related = ("fee_structure",)
     ordering = ("code",)
 
 

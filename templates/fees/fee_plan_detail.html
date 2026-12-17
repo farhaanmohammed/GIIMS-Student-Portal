@@ -14,6 +14,14 @@
         {{ fee_plan.admission.course.code }} / {{ fee_plan.admission.batch.code }} |
         {{ fee_plan.admission.centre.name }} ({{ fee_plan.admission.centre.code }})
       </p>
+      {% if fee_plan.source_structure %}
+        <p class="mt-1 text-xs text-indigo-700">
+          Applied from course fee structure:
+          <a href="{% url 'fees:fee_structure_detail' fee_plan.source_structure.pk %}" class="font-semibold underline hover:text-indigo-900">
+            {{ fee_plan.source_structure.code }} &mdash; {{ fee_plan.source_structure.name }}
+          </a>
+        </p>
+      {% endif %}
     </div>
     <div class="text-right">
       <span class="inline-block px-3 py-1 text-sm rounded-full {% if fee_plan.status == 'APPROVED' %}bg-green-100 text-green-800{% elif fee_plan.status == 'DRAFT' %}bg-yellow-100 text-yellow-800{% elif fee_plan.status == 'SUPERSEDED' %}bg-slate-100 text-slate-700{% else %}bg-gray-100 text-gray-800{% endif %}">

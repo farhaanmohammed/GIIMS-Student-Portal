@@ -11,8 +11,8 @@ from django.utils import timezone
 from apps.academics.models import AcademicYear, Batch, Course
 from apps.admissions.models import Admission
 from apps.centres.models import Centre
-from apps.fees.models import FeeInstallment, FeePlan
-from apps.fees.services import approve_fee_plan, create_draft_fee_plan
+from apps.fees.models import FeeInstallment, FeePlan, FeeStructure
+from apps.fees.services import approve_fee_plan, create_draft_fee_plan, create_fee_structure
 from apps.students.models import Student
 
 User = get_user_model()
@@ -189,6 +189,29 @@ class FeeTestBase(TestCase):
     def make_approved_plan(self, **kwargs) -> FeePlan:
         plan = self.make_draft_plan(**kwargs)
         return approve_fee_plan(plan, kwargs.get("actor") or self.admin)
+
+    def make_fee_structure(
+        self,
+        *,
+        code: str = "LSC-2026",
+        name: str = "Logistics & SCM July 2026",
+        course_fee=COURSE_FEE,
+        gst_rate=GST_RATE,
+        components=None,
+        actor=None,
+        notes: str = "",
+        is_active: bool = True,
+    ) -> FeeStructure:
+        return create_fee_structure(
+            code=code,
+            name=name,
+            course_fee=course_fee,
+            gst_rate=gst_rate,
+            components=default_components() if components is None else components,
+            actor=actor or self.admin,
+            notes=notes,
+            is_active=is_active,
+        )
 
     def make_plan_row(self, *, admission: Admission | None = None, **overrides) -> FeePlan:
         """Create a plan directly, for database-constraint tests."""

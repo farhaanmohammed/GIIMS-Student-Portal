@@ -5,6 +5,28 @@ from apps.fees import reassignment_views, views
 app_name = "fees"
 
 urlpatterns = [
+    path("structures/", views.FeeStructureListView.as_view(), name="fee_structure_list"),
+    path("structures/new/", views.FeeStructureCreateView.as_view(), name="fee_structure_create"),
+    path(
+        "structures/<int:pk>/",
+        views.FeeStructureDetailView.as_view(),
+        name="fee_structure_detail",
+    ),
+    path(
+        "structures/<int:pk>/edit/",
+        views.FeeStructureUpdateView.as_view(),
+        name="fee_structure_update",
+    ),
+    path(
+        "structures/<int:pk>/toggle/",
+        views.FeeStructureToggleView.as_view(),
+        name="fee_structure_toggle",
+    ),
+    path(
+        "structures/<int:pk>/assign-course/",
+        views.FeeStructureAssignCourseView.as_view(),
+        name="fee_structure_assign_course",
+    ),
     path("plans/", views.FeePlanListView.as_view(), name="fee_plan_list"),
     path("plans/new/", views.FeePlanCreateView.as_view(), name="fee_plan_create"),
     path("plans/<int:pk>/", views.FeePlanDetailView.as_view(), name="fee_plan_detail"),

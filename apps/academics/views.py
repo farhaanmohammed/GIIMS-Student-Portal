@@ -180,7 +180,7 @@ class CourseListView(AcademicsListView):
         return self._filters
 
     def get_queryset(self) -> QuerySet[Course]:
-        queryset = Course.objects.all()
+        queryset = Course.objects.select_related("fee_structure").all()
         filters = self.get_filters()
         if filters["q"]:
             queryset = queryset.filter(

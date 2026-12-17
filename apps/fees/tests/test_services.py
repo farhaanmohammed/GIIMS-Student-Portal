@@ -145,9 +145,9 @@ class CreateDraftFeePlanTests(FeeTestBase):
             )
 
     def test_creation_rejects_wrong_component_count(self):
-        components = default_components()[:-1]
+        components = default_components()[:2]
 
-        with self.assertRaisesMessage(ValueError, "exactly six"):
+        with self.assertRaisesMessage(ValueError, "at least one course installment"):
             self.make_draft_plan(components=components)
 
     def test_creation_rejects_duplicate_stage_component(self):
@@ -276,7 +276,7 @@ class ApproveFeePlanTests(FeeTestBase):
         plan = self.make_draft_plan()
         plan.installments.filter(sequence=6).delete()
 
-        with self.assertRaisesMessage(ValueError, "exactly six"):
+        with self.assertRaisesMessage(ValueError, "add up to the plan total"):
             approve_fee_plan(plan, self.admin)
 
     def test_approved_plan_cannot_be_approved_again(self):

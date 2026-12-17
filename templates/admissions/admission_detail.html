@@ -16,6 +16,13 @@
       </span>
     </div>
   </div>
+  {% if messages %}
+    <div class="mb-4 space-y-2" role="status" aria-live="polite">
+      {% for message in messages %}
+        <div class="rounded-md px-4 py-3 text-sm {% if message.tags == 'error' %}bg-red-50 text-red-800 border border-red-200{% else %}bg-green-50 text-green-800 border border-green-200{% endif %}">{{ message }}</div>
+      {% endfor %}
+    </div>
+  {% endif %}
   <div class="bg-white shadow rounded-lg p-6 mb-6">
     <h2 class="text-lg font-medium text-gray-900 mb-4">Details</h2>
     <dl class="grid grid-cols-1 md:grid-cols-2 gap-4">
@@ -30,6 +37,19 @@
       <div>
         <dt class="text-sm font-medium text-gray-500">Course</dt>
         <dd class="mt-1 text-sm text-gray-900">{{ admission.course.code }} - {{ admission.course.name }}</dd>
+      </div>
+      <div>
+        <dt class="text-sm font-medium text-gray-500">Course Fee Structure</dt>
+        <dd class="mt-1 text-sm text-gray-900">
+          {% if admission.course.fee_structure %}
+            <a href="{% url 'fees:fee_structure_detail' admission.course.fee_structure.pk %}" class="font-medium text-indigo-600 hover:text-indigo-900">
+              {{ admission.course.fee_structure.code }} - {{ admission.course.fee_structure.name }}
+            </a>
+            <span class="text-gray-500">({{ admission.course.fee_structure.total_payable|floatformat:2 }} {{ admission.course.fee_structure.currency }}{% if not admission.course.fee_structure.is_active %}, Inactive{% endif %})</span>
+          {% else %}
+            <span class="text-amber-700 font-medium">Not assigned</span>
+          {% endif %}
+        </dd>
       </div>
       <div>
         <dt class="text-sm font-medium text-gray-500">Batch</dt>
@@ -79,10 +99,15 @@
   </div>
   {% endif %}
   {% if admission.status == 'ENQUIRED' %}
+    {% if not admission.course.fee_structure or not admission.course.fee_structure.is_active %}
+      <div class="mb-4 rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800" role="alert">
+        Course <strong>{{ admission.course.code }}</strong> does not have an active fee structure assigned. Assign an active fee structure to this course before enrolling the student.
+      </div>
+    {% endif %}
     {% if request.user.is_superuser or request.user.role == 'ADMIN' or request.user.role == 'MANAGEMENT' or request.user.role == 'ADMISSIONS' %}
     <form method="post" action="{% url 'admissions:enroll' admission.pk %}">
       {% csrf_token %}
-      <button type="submit" class="px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700" onclick="return confirm('Enroll this student and generate student ID?');">Enroll</button>
+      <button type="submit" class="px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700" onclick="return confirm('Enroll this student, generate student ID, and apply the course fee structure?');">Enroll</button>
     </form>
     {% endif %}
   {% endif %}

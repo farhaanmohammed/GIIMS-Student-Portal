@@ -11,20 +11,26 @@ from dataclasses import dataclass
 from datetime import date
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
-from django.core.exceptions import PermissionDenied
+from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
 from django.db.models import Max
 from django.utils import timezone
 
+from apps.academics.models import Course
 from apps.admissions.models import Admission
 from apps.fees.models import (
+    FEE_STRUCTURE_CODE_VALIDATOR,
     DueDateChangeRequest,
     FeeInstallment,
     FeePlan,
+    FeeStructure,
+    FeeStructureComponent,
     InstallmentDueDateRevision,
 )
 from apps.fees.selectors import effective_due_date
 
+STRUCTURE_MANAGER_ROLES = frozenset({"ADMIN", "MANAGEMENT"})
+ENROLLMENT_ROLES = frozenset({"ADMIN", "MANAGEMENT", "ADMISSIONS"})
 PLAN_EDITOR_ROLES = frozenset({"ADMIN", "MANAGEMENT", "ACCOUNTS"})
 PLAN_APPROVER_ROLES = frozenset({"ADMIN", "MANAGEMENT"})
 DUE_DATE_APPLIER_ROLES = frozenset({"ADMIN", "MANAGEMENT", "ACCOUNTS"})
@@ -32,8 +38,8 @@ MIN_REASON_LENGTH = 10
 MONEY_QUANTUM = Decimal("0.01")
 GST_RATE_QUANTUM = Decimal("0.01")
 PERCENT = Decimal("100")
-EXPECTED_CATEGORY_COUNTS = Counter({"APPLICATION": 1, "ADMISSION": 1, "COURSE": 4})
-COMPONENT_COUNT = 6
+MIN_COURSE_COMPONENTS = 1
+MIN_COMPONENT_COUNT = 3
 
 
 @dataclass(frozen=True)
@@ -118,23 +124,35 @@ def normalize_components(components) -> list[FeeComponent]:
 
 def validate_components(rows: list[FeeComponent], total_payable) -> None:
     """
-    Enforce the D5 structure and that components are inside the approved total.
+    Enforce the fee component structure and that components sit inside the total.
 
-    Rules: exactly one application, one admission, and four course components;
-    unique contiguous sequences from 1; positive amounts; stage-based charges
-    without a calendar date; course components with a suggested date; and the
-    component sum equal to ``total_payable``.
+    Rules: exactly one application charge, one admission charge, and at least
+    one course installment; unique contiguous sequences from 1; positive
+    amounts; stage-based charges without a calendar date; course components
+    with a suggested date; and the component sum equal to ``total_payable``.
     """
-    if len(rows) != COMPONENT_COUNT:
-        raise ValueError("A fee plan must have exactly six components.")
-
-    counts = Counter(row.category for row in rows)
-    if counts != EXPECTED_CATEGORY_COUNTS:
+    if len(rows) < MIN_COMPONENT_COUNT:
         raise ValueError(
-            "A fee plan needs exactly one application, one admission, and four course components."
+            "A fee plan needs exactly one application charge, one admission charge, "
+            "and at least one course installment."
         )
 
-    if sorted(row.sequence for row in rows) != list(range(1, COMPONENT_COUNT + 1)):
+    valid_categories = {choice for choice, _ in FeeInstallment.Category.choices}
+    if any(row.category not in valid_categories for row in rows):
+        raise ValueError("Invalid fee component category.")
+
+    counts = Counter(row.category for row in rows)
+    if (
+        counts[FeeInstallment.Category.APPLICATION] != 1
+        or counts[FeeInstallment.Category.ADMISSION] != 1
+        or counts[FeeInstallment.Category.COURSE] < MIN_COURSE_COMPONENTS
+    ):
+        raise ValueError(
+            "A fee plan needs exactly one application, one admission, "
+            "and at least one course installment."
+        )
+
+    if sorted(row.sequence for row in rows) != list(range(1, len(rows) + 1)):
         raise ValueError("Component sequences must be unique and contiguous from 1.")
 
     for row in rows:
@@ -155,6 +173,256 @@ def validate_components(rows: list[FeeComponent], total_payable) -> None:
             "Component amounts must add up to the plan total of "
             f"{_money(total_payable)} (got {component_total})."
         )
+
+
+def _structure_component_rows(structure: FeeStructure) -> list[FeeComponent]:
+    return [
+        FeeComponent(
+            sequence=component.sequence,
+            category=component.category,
+            description=component.description,
+            amount=component.amount,
+            original_due_date=component.original_due_date,
+        )
+        for component in structure.components.all()
+    ]
+
+
+def _create_structure_components(structure: FeeStructure, rows: list[FeeComponent]) -> None:
+    FeeStructureComponent.objects.bulk_create(
+        [
+            FeeStructureComponent(
+                fee_structure=structure,
+                sequence=row.sequence,
+                category=row.category,
+                description=row.description,
+                amount=row.amount,
+                original_due_date=row.original_due_date,
+            )
+            for row in rows
+        ]
+    )
+
+
+def _normalize_structure_code(code) -> str:
+    normalized = str(code or "").strip().upper()
+    try:
+        FEE_STRUCTURE_CODE_VALIDATOR(normalized)
+    except ValidationError as exc:
+        raise ValueError(exc.messages[0]) from exc
+    return normalized
+
+
+def _normalize_structure_name(name) -> str:
+    cleaned = str(name or "").strip()
+    if not cleaned:
+        raise ValueError("Enter a fee structure name.")
+    if len(cleaned) > 150:
+        raise ValueError("Fee structure name must be 150 characters or fewer.")
+    return cleaned
+
+
+@transaction.atomic
+def create_fee_structure(
+    *,
+    code: str,
+    name: str,
+    course_fee,
+    gst_rate,
+    components,
+    actor,
+    notes: str = "",
+    is_active: bool = True,
+) -> FeeStructure:
+    """Create a reusable six-component fee structure template."""
+    _require_role(actor, STRUCTURE_MANAGER_ROLES, "create fee structures")
+
+    normalized_code = _normalize_structure_code(code)
+    cleaned_name = _normalize_structure_name(name)
+    if FeeStructure.objects.filter(code=normalized_code).exists():
+        raise ValueError(f'A fee structure with code "{normalized_code}" already exists.')
+
+    taxable, rate, gst_amount, total_payable = compute_gst_amounts(course_fee, gst_rate)
+    rows = normalize_components(components)
+    validate_components(rows, total_payable)
+
+    structure = FeeStructure.objects.create(
+        code=normalized_code,
+        name=cleaned_name,
+        course_fee=taxable,
+        gst_rate=rate,
+        gst_amount=gst_amount,
+        total_payable=total_payable,
+        notes=notes or "",
+        is_active=bool(is_active),
+        created_by=actor,
+        updated_by=actor,
+    )
+    _create_structure_components(structure, rows)
+    return structure
+
+
+@transaction.atomic
+def update_fee_structure(
+    structure: FeeStructure,
+    *,
+    code: str | None = None,
+    name: str | None = None,
+    course_fee=None,
+    gst_rate=None,
+    components=None,
+    notes: str | None = None,
+    is_active: bool | None = None,
+    actor,
+) -> FeeStructure:
+    """
+    Update a reusable fee structure template.
+
+    Existing student ``FeePlan`` snapshots are independent records and are
+    never altered by editing a fee structure.
+    """
+    _require_role(actor, STRUCTURE_MANAGER_ROLES, "edit fee structures")
+
+    structure = FeeStructure.objects.select_for_update().get(pk=structure.pk)
+    normalized_code = structure.code if code is None else _normalize_structure_code(code)
+    cleaned_name = structure.name if name is None else _normalize_structure_name(name)
+    if FeeStructure.objects.filter(code=normalized_code).exclude(pk=structure.pk).exists():
+        raise ValueError(f'A fee structure with code "{normalized_code}" already exists.')
+
+    taxable, rate, gst_amount, total_payable = compute_gst_amounts(
+        structure.course_fee if course_fee is None else course_fee,
+        structure.gst_rate if gst_rate is None else gst_rate,
+    )
+    rows = (
+        _structure_component_rows(structure)
+        if components is None
+        else normalize_components(components)
+    )
+    validate_components(rows, total_payable)
+
+    structure.code = normalized_code
+    structure.name = cleaned_name
+    structure.course_fee = taxable
+    structure.gst_rate = rate
+    structure.gst_amount = gst_amount
+    structure.total_payable = total_payable
+    if notes is not None:
+        structure.notes = notes
+    if is_active is not None:
+        structure.is_active = bool(is_active)
+    structure.updated_by = actor
+    structure.save(
+        update_fields=[
+            "code",
+            "name",
+            "course_fee",
+            "gst_rate",
+            "gst_amount",
+            "total_payable",
+            "notes",
+            "is_active",
+            "updated_by",
+            "updated_at",
+        ]
+    )
+
+    if components is not None:
+        structure.components.all().delete()
+        _create_structure_components(structure, rows)
+    return structure
+
+
+@transaction.atomic
+def toggle_fee_structure_active(structure: FeeStructure, *, actor) -> FeeStructure:
+    """Activate or deactivate a fee structure template."""
+    _require_role(actor, STRUCTURE_MANAGER_ROLES, "toggle fee structures")
+
+    structure = FeeStructure.objects.select_for_update().get(pk=structure.pk)
+    structure.is_active = not structure.is_active
+    structure.updated_by = actor
+    structure.save(update_fields=["is_active", "updated_by", "updated_at"])
+    return structure
+
+
+@transaction.atomic
+def assign_fee_structure_to_course(
+    course: Course,
+    fee_structure: FeeStructure | None,
+    *,
+    actor,
+) -> Course:
+    """
+    Assign (or clear) the active fee structure linked to a course.
+
+    Only affects future enrollments; existing enrolled students keep their
+    snapshotted ``FeePlan``.
+    """
+    _require_role(actor, STRUCTURE_MANAGER_ROLES, "assign fee structures to courses")
+
+    course = Course.objects.select_for_update().get(pk=course.pk)
+    if fee_structure is not None:
+        fee_structure = FeeStructure.objects.get(pk=fee_structure.pk)
+        if not fee_structure.is_active:
+            raise ValueError("Only an active fee structure can be assigned to a course.")
+    course.fee_structure = fee_structure
+    course.save(update_fields=["fee_structure", "updated_at"])
+    return course
+
+
+@transaction.atomic
+def apply_course_fee_structure_to_admission(
+    admission: Admission,
+    fee_structure: FeeStructure,
+    *,
+    actor,
+) -> FeePlan:
+    """
+    Snapshot a course's active ``FeeStructure`` onto an enrolled admission as an
+    immediately ``APPROVED`` ``FeePlan`` with six ``FeeInstallment`` rows.
+    """
+    _require_role(actor, ENROLLMENT_ROLES, "apply a course fee structure on enrollment")
+
+    admission = Admission.objects.select_related("centre").get(pk=admission.pk)
+    _require_centre_access(actor, admission)
+    if admission.status != Admission.Status.ENROLLED:
+        raise ValueError("A fee structure can only be applied to an enrolled admission.")
+    if FeePlan.objects.filter(admission=admission, status=FeePlan.Status.APPROVED).exists():
+        raise ValueError("This admission already has an approved fee plan.")
+    if FeePlan.objects.filter(admission=admission, status=FeePlan.Status.DRAFT).exists():
+        raise ValueError("This admission already has a draft fee plan.")
+
+    structure = (
+        FeeStructure.objects.select_related("created_by", "updated_by")
+        .prefetch_related("components")
+        .get(pk=fee_structure.pk)
+    )
+    if not structure.is_active:
+        raise ValueError("Cannot apply an inactive fee structure to an admission.")
+
+    taxable, rate, gst_amount, total_payable = compute_gst_amounts(
+        structure.course_fee, structure.gst_rate
+    )
+    rows = _structure_component_rows(structure)
+    validate_components(rows, total_payable)
+
+    approver = structure.updated_by or structure.created_by
+    now = timezone.now()
+    plan = FeePlan.objects.create(
+        admission=admission,
+        source_structure=structure,
+        version=_next_version(admission),
+        status=FeePlan.Status.APPROVED,
+        currency=structure.currency,
+        course_fee=taxable,
+        gst_rate=rate,
+        gst_amount=gst_amount,
+        total_payable=total_payable,
+        notes=structure.notes,
+        approved_at=now,
+        approved_by=approver,
+    )
+    _create_installments(plan, rows)
+    return plan
 
 
 def _installment_rows(plan: FeePlan) -> list[FeeComponent]:
@@ -353,6 +621,7 @@ def create_fee_plan_version(plan: FeePlan, actor) -> FeePlan:
 
     new_plan = FeePlan.objects.create(
         admission=source.admission,
+        source_structure=source.source_structure,
         version=_next_version(source.admission),
         status=FeePlan.Status.DRAFT,
         supersedes=source,
