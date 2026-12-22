@@ -1,20 +1,18 @@
 {% extends "base.html" %}
-{% block title %}Overdue Installments Report - GIIMS Student Portal{% endblock %}
+{% block title %}Overdue Installments | GIIMS Portal{% endblock %}
 {% block content %}
-<div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
-  <div class="mb-6 flex flex-wrap items-center justify-between gap-4">
+<div class="mx-auto max-w-7xl space-y-5">
+  {% include "components/_reports_tabs.html" %}
+  <div class="flex flex-wrap items-center justify-between gap-4">
     <div>
-      <p class="text-sm text-gray-500">
-        <a href="{% url 'reports:report_hub' %}" class="text-indigo-600 hover:text-indigo-900">Reports</a> / Overdue Installments Report
-      </p>
-      <h1 class="mt-1 text-2xl font-semibold text-gray-900">Overdue Installments Report</h1>
-      <p class="mt-1 text-sm text-gray-500">
-        As of {{ as_of|date:"d M Y" }} &middot; Total Overdue Balance: <strong class="text-red-700">{{ total_overdue|floatformat:2 }} INR</strong> across {{ total_count }} installment(s).
+      <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Overdue Installments</h1>
+      <p class="mt-0.5 text-sm text-slate-500">
+        As of {{ as_of|date:"d M Y" }} &middot; Total Overdue: <strong class="text-rose-700 tabular-nums">{{ total_overdue|floatformat:2 }} INR</strong> across {{ total_count }} installment(s).
       </p>
     </div>
     <div class="flex items-center gap-2">
-      <a href="{% url 'reports:overdue_report_csv' %}{% if querystring %}?{{ querystring }}{% endif %}" class="rounded-md border border-gray-300 bg-white px-3.5 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">Export CSV</a>
-      <a href="{% url 'reports:overdue_report_pdf' %}{% if querystring %}?{{ querystring }}{% endif %}" class="rounded-md bg-slate-800 px-3.5 py-2 text-sm font-medium text-white hover:bg-slate-700">Download PDF</a>
+      <a href="{% url 'reports:overdue_report_csv' %}{% if querystring %}?{{ querystring }}{% endif %}" class="ui-btn-secondary py-1.5 px-3 text-xs">Export CSV</a>
+      <a href="{% url 'reports:overdue_report_pdf' %}{% if querystring %}?{{ querystring }}{% endif %}" class="ui-btn-primary py-1.5 px-3 text-xs">Download PDF</a>
     </div>
   </div>
 

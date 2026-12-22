@@ -49,6 +49,9 @@ urlpatterns = [
     path("overdue/", views.OverdueInstallmentsReportView.as_view(), name="overdue_report"),
     path("overdue/csv/", views.OverdueInstallmentsCsvView.as_view(), name="overdue_report_csv"),
     path("overdue/pdf/", views.OverdueInstallmentsPdfView.as_view(), name="overdue_report_pdf"),
+    # Due-Date Reminders (Overdue, Due Today, Upcoming)
+    path("reminders/", views.DueDateRemindersReportView.as_view(), name="due_reminders"),
+    path("reminders/csv/", views.DueDateRemindersCsvView.as_view(), name="due_reminders_csv"),
     # Collection & Receipt Register
     path("collections/", views.CollectionReportView.as_view(), name="collection_report"),
     path("collections/csv/", views.CollectionReportCsvView.as_view(), name="collection_report_csv"),
@@ -65,4 +68,6 @@ urlpatterns = [
     path("audit/", views.AuditTrailReportView.as_view(), name="audit_trail"),
     path("audit/csv/", views.AuditTrailCsvView.as_view(), name="audit_trail_csv"),
     path("audit/pdf/", views.AuditTrailPdfView.as_view(), name="audit_trail_pdf"),
+    # Financial Integrity Reconciliation
+    path("integrity/", views.FinancialIntegrityView.as_view(), name="integrity_check"),
 ]

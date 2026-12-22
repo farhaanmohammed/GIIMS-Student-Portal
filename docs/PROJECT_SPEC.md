@@ -535,11 +535,13 @@ implementation contract for these decisions.
     snapshotted into the student's approved fee structure and are
     immutable afterwards, so later changes cannot alter existing
     obligations.
--   **Due-date revision roles.** `ADMIN`, `MANAGEMENT`, and `ACCOUNTS`
-    may apply a due-date revision. `ADMISSIONS` staff may submit a request
-    but may not approve or apply it. Every applied change records the
-    previous date, the revised date, the reason, the acting user, and a
-    timestamp.
+-   **Due-date revision roles.** `ADMIN` and `MANAGEMENT` may apply or
+    approve a due-date revision. `ADMISSIONS` and `ACCOUNTS` staff may
+    submit a request but may not approve or apply it unless explicitly
+    granted the per-user `can_approve_due_dates` flag (which stays
+    scoped to their accessible centres). Every applied change records
+    the previous date, the revised date, the reason, the acting user,
+    and a timestamp.
 -   **Revisions may move a date earlier or later.** No rule restricts
     revisions to extensions, and no revision changes any amount.
 -   **Approved fee plans are immutable and versioned.** Drafts may be

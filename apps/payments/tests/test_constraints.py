@@ -232,6 +232,33 @@ class PaymentConstraintTests(PaymentTestBase):
                 request_key="constraint-refund",
             )
 
+    def test_refund_source_must_match_credit_link(self):
+        lot = self.credit_lot(self.payment)
+
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Refund.objects.create(
+                admission=self.admission,
+                source_type=Refund.Source.DIRECT,
+                credit=lot,
+                amount=Decimal("10.00"),
+                reason=REASON,
+                mode="CASH",
+                requested_by=self.accounts,
+                request_key="constraint-direct-with-credit",
+            )
+
+        with self.assertRaises(IntegrityError), transaction.atomic():
+            Refund.objects.create(
+                admission=self.admission,
+                source_type=Refund.Source.ADVANCE_CREDIT,
+                credit=None,
+                amount=Decimal("10.00"),
+                reason=REASON,
+                mode="CASH",
+                requested_by=self.accounts,
+                request_key="constraint-credit-without-lot",
+            )
+
     def test_pending_refund_cannot_carry_a_decision(self):
         lot = self.credit_lot(self.payment)
 

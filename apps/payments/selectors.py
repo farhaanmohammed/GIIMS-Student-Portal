@@ -154,6 +154,70 @@ def admission_payment_total(admission) -> Decimal:
     return total or ZERO
 
 
+def approved_refund_total(admission) -> Decimal:
+    """Total approved refunds (advance-credit and direct) for an admission."""
+    total = Refund.objects.filter(
+        admission=admission,
+        status=Refund.Status.APPROVED,
+    ).aggregate(total=Sum("amount"))["total"]
+    return total or ZERO
+
+
+def pending_refund_total(admission) -> Decimal:
+    """Total pending refund requests (advance-credit and direct) for an admission."""
+    total = Refund.objects.filter(
+        admission=admission,
+        status=Refund.Status.PENDING,
+    ).aggregate(total=Sum("amount"))["total"]
+    return total or ZERO
+
+
+def pending_credit_refund_total(credit: AdvanceCredit) -> Decimal:
+    """Total pending refund requests drawn against a specific credit lot."""
+    total = Refund.objects.filter(
+        credit=credit,
+        status=Refund.Status.PENDING,
+    ).aggregate(total=Sum("amount"))["total"]
+    return total or ZERO
+
+
+def available_refundable_credit(credit: AdvanceCredit) -> Decimal:
+    """Unreserved remaining balance on a credit lot (remaining minus pending refunds)."""
+    if credit.status != AdvanceCredit.Status.ACTIVE:
+        return ZERO
+    remaining = credit.remaining_amount - pending_credit_refund_total(credit)
+    return remaining if remaining > ZERO else ZERO
+
+
+def pending_direct_refund_total(admission) -> Decimal:
+    """Total pending direct fee refund requests for an admission."""
+    total = Refund.objects.filter(
+        admission=admission,
+        source_type=Refund.Source.DIRECT,
+        status=Refund.Status.PENDING,
+    ).aggregate(total=Sum("amount"))["total"]
+    return total or ZERO
+
+
+def net_refundable_amount(admission) -> Decimal:
+    """Maximum refundable amount: posted payments minus already-approved refunds."""
+    remaining = admission_payment_total(admission) - approved_refund_total(admission)
+    return remaining if remaining > ZERO else ZERO
+
+
+def requestable_direct_refund_amount(admission) -> Decimal:
+    """
+    Amount eligible for a new direct fee refund request.
+
+    Active advance credit must be refunded or applied first so credit lots and
+    direct refunds never cross-contaminate. Pending refunds reserve capacity.
+    """
+    if available_credit(admission) > ZERO:
+        return ZERO
+    remaining = net_refundable_amount(admission) - pending_refund_total(admission)
+    return remaining if remaining > ZERO else ZERO
+
+
 def pending_refunds(user, centre=None):
     queryset = (
         Refund.objects.filter(

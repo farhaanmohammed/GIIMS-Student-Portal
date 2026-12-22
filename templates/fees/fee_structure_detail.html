@@ -1,17 +1,7 @@
 {% extends "base.html" %}
 {% block title %}{{ fee_structure.code }} - Fee Structure | GIIMS Student Portal{% endblock %}
 {% block content %}
-<div class="max-w-7xl mx-auto space-y-6">
-    {% if messages %}
-        <div class="space-y-2" role="status" aria-live="polite">
-            {% for message in messages %}
-                <div class="rounded-lg border px-4 py-3 text-sm {% if message.tags == 'error' %}border-rose-200 bg-rose-50 text-rose-800{% else %}border-emerald-200 bg-emerald-50 text-emerald-800{% endif %}">
-                    {{ message }}
-                </div>
-            {% endfor %}
-        </div>
-    {% endif %}
-
+<div class="mx-auto max-w-7xl space-y-6">
     <div class="flex flex-wrap items-start justify-between gap-4">
         <div>
             <p class="text-sm text-slate-500">

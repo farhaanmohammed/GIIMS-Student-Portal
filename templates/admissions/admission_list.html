@@ -1,57 +1,89 @@
 {% extends "base.html" %}
-{% block title %}Admissions - GIIMS Student Portal{% endblock %}
+{% block title %}Admissions | GIIMS Portal{% endblock %}
 {% block content %}
-<div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
-  <div class="flex items-center justify-between mb-6">
-    <h1 class="text-2xl font-semibold text-gray-900">Admissions</h1>
-    <a href="{% url 'admissions:enquiry_create' %}" class="px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700">New Enquiry</a>
+<div class="mx-auto max-w-7xl space-y-5">
+  {% include "components/_admissions_tabs.html" %}
+
+  <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+    <div>
+      <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Admissions</h1>
+      <p class="mt-0.5 text-sm text-slate-500">Manage student enquiries and enrolments in your centre scope.</p>
+    </div>
+    {% if request.user.is_superuser or request.user.role == 'ADMIN' or request.user.role == 'MANAGEMENT' or request.user.role == 'ADMISSIONS' %}
+      <a href="{% url 'admissions:enquiry_create' %}" class="ui-btn-primary">
+        <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true">
+          <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+        </svg>
+        New Admission
+      </a>
+    {% endif %}
   </div>
-  <form method="get" class="mb-4 flex gap-2">
-    <input type="text" name="q" value="{{ request.GET.q }}" placeholder="Search by name, ID, phone..." class="px-3 py-2 border rounded-md">
-    <select name="status" class="px-3 py-2 border rounded-md">
-      <option value="">All Status</option>
-      <option value="ENQUIRED" {% if request.GET.status == "ENQUIRED" %}selected{% endif %}>Enquired</option>
-      <option value="ENROLLED" {% if request.GET.status == "ENROLLED" %}selected{% endif %}>Enrolled</option>
-      <option value="DROPPED" {% if request.GET.status == "DROPPED" %}selected{% endif %}>Dropped</option>
-      <option value="COMPLETED" {% if request.GET.status == "COMPLETED" %}selected{% endif %}>Completed</option>
-    </select>
-    <button type="submit" class="px-4 py-2 bg-gray-100 rounded-md">Filter</button>
+
+  <form method="get" class="ui-card p-4">
+    <div class="flex flex-col gap-3 sm:flex-row sm:items-end">
+      <div class="flex-1">
+        <label for="admission-q" class="block text-xs font-medium text-slate-600">Search</label>
+        <input id="admission-q" type="search" name="q" value="{{ request.GET.q }}" placeholder="Name, student ID, or phone" class="ui-input mt-1">
+      </div>
+      <div class="sm:w-48">
+        <label for="admission-status" class="block text-xs font-medium text-slate-600">Status</label>
+        <select id="admission-status" name="status" class="ui-input mt-1">
+          <option value="">All statuses</option>
+          <option value="ENQUIRED" {% if request.GET.status == "ENQUIRED" %}selected{% endif %}>Enquired</option>
+          <option value="ENROLLED" {% if request.GET.status == "ENROLLED" %}selected{% endif %}>Enrolled</option>
+          <option value="DROPPED" {% if request.GET.status == "DROPPED" %}selected{% endif %}>Dropped</option>
+          <option value="COMPLETED" {% if request.GET.status == "COMPLETED" %}selected{% endif %}>Completed</option>
+        </select>
+      </div>
+      <div class="flex items-center gap-2">
+        <button type="submit" class="ui-btn-secondary">Filter</button>
+        {% if request.GET.q or request.GET.status %}
+          <a href="{% url 'admissions:admission_list' %}" class="text-sm font-medium text-indigo-600 hover:text-indigo-500">Clear</a>
+        {% endif %}
+      </div>
+    </div>
   </form>
-  <div class="bg-white shadow rounded-lg overflow-hidden">
-    <table class="min-w-full divide-y divide-gray-200">
-      <thead class="bg-gray-50">
-        <tr>
-          <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Student</th>
-          <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Student ID</th>
-          <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Course/Batch</th>
-          <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Centre/Year</th>
-          <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
-          <th class="px-6 py-3"></th>
-        </tr>
-      </thead>
-      <tbody class="bg-white divide-y divide-gray-200">
-        {% for admission in admissions %}
-        <tr>
-          <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900">{{ admission.student.get_full_name }}</td>
-          <td class="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">{{ admission.student.student_id|default:"-" }}</td>
-          <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">{{ admission.course.code }} / {{ admission.batch.code }}</td>
-          <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">{{ admission.centre.code }} / {{ admission.academic_year.label }}</td>
-          <td class="px-6 py-4 whitespace-nowrap">
-            <span class="px-2 py-1 text-xs rounded-full {% if admission.status == 'ENROLLED' %}bg-green-100 text-green-800{% elif admission.status == 'ENQUIRED' %}bg-yellow-100 text-yellow-800{% else %}bg-gray-100 text-gray-800{% endif %}">
-              {{ admission.get_status_display }}
-            </span>
-          </td>
-          <td class="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
-            <a href="{% url 'admissions:admission_detail' admission.pk %}" class="text-indigo-600 hover:text-indigo-900">View</a>
-          </td>
-        </tr>
-        {% empty %}
-        <tr>
-          <td colspan="6" class="px-6 py-4 text-center text-sm text-gray-500">No admissions found.</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
+
+  <div class="ui-card overflow-hidden">
+    <div class="overflow-x-auto">
+      <table class="min-w-full divide-y divide-slate-200 text-sm">
+        <thead>
+          <tr>
+            <th scope="col" class="ui-th">Student</th>
+            <th scope="col" class="ui-th">Student ID</th>
+            <th scope="col" class="ui-th">Course / Batch</th>
+            <th scope="col" class="ui-th">Centre / Year</th>
+            <th scope="col" class="ui-th">Status</th>
+            <th scope="col" class="ui-th text-right">Action</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100 bg-white">
+          {% for admission in admissions %}
+            <tr class="hover:bg-slate-50/60 transition-colors">
+              <td class="ui-td whitespace-nowrap font-medium text-slate-900">
+                <a href="{% url 'admissions:admission_detail' admission.pk %}" class="hover:text-indigo-600">{{ admission.student.get_full_name }}</a>
+              </td>
+              <td class="ui-td whitespace-nowrap font-mono text-xs text-slate-700">{{ admission.student.student_id|default:"—" }}</td>
+              <td class="ui-td whitespace-nowrap text-slate-600">{{ admission.course.code }} / {{ admission.batch.code }}</td>
+              <td class="ui-td whitespace-nowrap text-slate-600">{{ admission.centre.code }} / {{ admission.academic_year.label }}</td>
+              <td class="ui-td whitespace-nowrap">
+                <span class="ui-badge {% if admission.status == 'ENROLLED' %}bg-emerald-50 text-emerald-700 ring-emerald-600/20{% elif admission.status == 'ENQUIRED' %}bg-amber-50 text-amber-700 ring-amber-600/20{% else %}bg-slate-100 text-slate-600 ring-slate-500/20{% endif %}">
+                  <span class="h-1.5 w-1.5 rounded-full {% if admission.status == 'ENROLLED' %}bg-emerald-500{% elif admission.status == 'ENQUIRED' %}bg-amber-500{% else %}bg-slate-400{% endif %}" aria-hidden="true"></span>
+                  {{ admission.get_status_display }}
+                </span>
+              </td>
+              <td class="ui-td whitespace-nowrap text-right">
+                <a href="{% url 'admissions:admission_detail' admission.pk %}" class="text-sm font-medium text-indigo-600 hover:text-indigo-500">View</a>
+              </td>
+            </tr>
+          {% empty %}
+            <tr>
+              <td colspan="6" class="px-6 py-12 text-center text-sm text-slate-500">No admissions found.</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
   </div>
 </div>
 {% endblock %}

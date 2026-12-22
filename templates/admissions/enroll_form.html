@@ -1,0 +1,453 @@
+{% extends "base.html" %}
+{% block title %}Enroll Student - {{ admission.student.get_full_name }} | GIIMS Portal{% endblock %}
+{% block content %}
+<div class="mx-auto max-w-4xl space-y-6"
+     x-data="enrollFeePlanForm('{{ selected_option }}', {{ has_active_course_structure|yesno:'true,false' }})"
+     x-init="init()">
+
+  <div>
+    <p class="text-xs text-slate-500">
+      <a href="{% url 'admissions:admission_list' %}" class="text-indigo-600 hover:text-indigo-500">Admissions</a>
+      / <a href="{% url 'admissions:admission_detail' admission.pk %}" class="text-indigo-600 hover:text-indigo-500">{{ admission.student.get_full_name }}</a>
+      / Enroll
+    </p>
+    <h1 class="mt-1 text-2xl font-semibold tracking-tight text-slate-900">Enroll Student</h1>
+    <p class="mt-0.5 text-sm text-slate-500">
+      Confirm enrollment and choose either the course default fee plan or a new custom fee plan tailored to this student.
+    </p>
+  </div>
+
+  <!-- Placement Summary -->
+  <section class="ui-card p-5" aria-labelledby="placement-heading">
+    <h2 id="placement-heading" class="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-3">Admission Summary</h2>
+    <dl class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4 text-sm">
+      <div>
+        <dt class="text-xs font-medium text-slate-500">Student</dt>
+        <dd class="mt-0.5 font-medium text-slate-900">{{ admission.student.get_full_name }}</dd>
+      </div>
+      <div>
+        <dt class="text-xs font-medium text-slate-500">Centre</dt>
+        <dd class="mt-0.5 text-slate-900">{{ admission.centre.name }} ({{ admission.centre.code }})</dd>
+      </div>
+      <div>
+        <dt class="text-xs font-medium text-slate-500">Course</dt>
+        <dd class="mt-0.5 text-slate-900">{{ admission.course.code }} &mdash; {{ admission.course.name }}</dd>
+      </div>
+      <div>
+        <dt class="text-xs font-medium text-slate-500">Batch / Year</dt>
+        <dd class="mt-0.5 text-slate-900">{{ admission.batch.code }} &middot; {{ admission.academic_year.label }}</dd>
+      </div>
+    </dl>
+  </section>
+
+  <form method="post" class="space-y-6" @input="recalculate()" @change="recalculate()">
+    {% csrf_token %}
+
+    {% if enroll_form.errors or custom_form.errors or installment_formset.errors or installment_formset.non_form_errors %}
+      <div role="alert" class="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+        <h2 class="font-semibold">Please correct the errors below</h2>
+        <ul class="mt-1.5 list-disc space-y-1 pl-5">
+          {% for error in enroll_form.non_field_errors %}<li>{{ error }}</li>{% endfor %}
+          {% for error in enroll_form.fee_option.errors %}<li>{{ error }}</li>{% endfor %}
+          {% for error in custom_form.non_field_errors %}<li>{{ error }}</li>{% endfor %}
+          {% for error in installment_formset.non_form_errors %}<li>{{ error }}</li>{% endfor %}
+        </ul>
+      </div>
+    {% endif %}
+
+    <!-- Fee Plan Option Selector -->
+    <section class="ui-card p-6" aria-labelledby="fee-option-heading">
+      <h2 id="fee-option-heading" class="text-sm font-semibold text-slate-900">Choose Fee Plan Option</h2>
+      <p class="mt-0.5 text-xs text-slate-500">The selected fee plan is immediately approved and snapshotted onto this student's admission along with their permanent Student ID.</p>
+
+      <div class="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2">
+        <!-- Option 1: Default Course Fee Plan -->
+        <label class="relative flex flex-col gap-2 rounded-xl border p-4 transition-colors {% if has_active_course_structure %}cursor-pointer{% else %}cursor-not-allowed opacity-65 bg-slate-50{% endif %}"
+               :class="feeOption === 'default' ? 'border-indigo-600 bg-indigo-50/40 ring-1 ring-indigo-600' : 'border-slate-200 hover:border-slate-300 bg-white'">
+          <div class="flex items-start gap-3">
+            <input type="radio"
+                   name="fee_option"
+                   value="default"
+                   x-model="feeOption"
+                   {% if selected_option == 'default' %}checked{% endif %}
+                   {% if not has_active_course_structure %}disabled{% endif %}
+                   class="mt-0.5 h-4 w-4 border-slate-300 text-indigo-600 focus:ring-indigo-600">
+            <div class="min-w-0 flex-1">
+              <span class="block text-sm font-semibold text-slate-900">Default &mdash; Course Fee Plan</span>
+              {% if has_active_course_structure %}
+                <span class="mt-0.5 block text-xs text-slate-600">
+                  Apply <span class="font-mono font-semibold">{{ course_structure.code }}</span> &mdash; {{ course_structure.name }}
+                </span>
+                <span class="mt-1.5 inline-flex items-center rounded-full bg-indigo-50 px-2.5 py-0.5 text-xs font-semibold text-indigo-700 tabular-nums">
+                  &#8377; {{ course_structure.total_payable|floatformat:2 }} incl. {{ course_structure.gst_rate|floatformat:2 }}% GST
+                </span>
+              {% else %}
+                <span class="mt-0.5 block text-xs font-medium text-amber-700">
+                  No active fee plan is assigned to course {{ admission.course.code }}. Assign one to the course or create a custom plan below.
+                </span>
+              {% endif %}
+            </div>
+          </div>
+        </label>
+
+        <!-- Option 2: Custom Student Fee Plan -->
+        <label class="relative flex cursor-pointer flex-col gap-2 rounded-xl border p-4 transition-colors"
+               :class="feeOption === 'custom' ? 'border-indigo-600 bg-indigo-50/40 ring-1 ring-indigo-600' : 'border-slate-200 hover:border-slate-300 bg-white'">
+          <div class="flex items-start gap-3">
+            <input type="radio"
+                   name="fee_option"
+                   value="custom"
+                   x-model="feeOption"
+                   {% if selected_option == 'custom' %}checked{% endif %}
+                   class="mt-0.5 h-4 w-4 border-slate-300 text-indigo-600 focus:ring-indigo-600">
+            <div class="min-w-0 flex-1">
+              <span class="block text-sm font-semibold text-slate-900">Custom &mdash; New Fee Plan for This Student</span>
+              <span class="mt-0.5 block text-xs text-slate-600">
+                Create a tailored fee amount, GST rate, stage-based charges, and installment schedule specifically for this student.
+              </span>
+            </div>
+          </div>
+        </label>
+      </div>
+    </section>
+
+    <!-- Option 1 Preview: Default Course Fee Structure -->
+    {% if has_active_course_structure %}
+      <section x-show="feeOption === 'default'" class="ui-card overflow-hidden" aria-labelledby="default-plan-heading">
+        <div class="border-b border-slate-100 px-6 py-4 flex flex-wrap items-center justify-between gap-2">
+          <div>
+            <h2 id="default-plan-heading" class="text-sm font-semibold text-slate-900">
+              Course Fee Plan Preview &mdash; {{ course_structure.code }}
+            </h2>
+            <p class="mt-0.5 text-xs text-slate-500">These values will be snapshotted into this student's approved fee plan. Later edits to the course structure will not change this student's fees.</p>
+          </div>
+          <a href="{% url 'fees:fee_structure_detail' course_structure.pk %}" target="_blank" class="text-xs font-medium text-indigo-600 hover:text-indigo-500">View structure &nearr;</a>
+        </div>
+
+        <div class="p-6 pb-4">
+          <dl class="grid grid-cols-2 gap-4 sm:grid-cols-4 text-sm">
+            <div>
+              <dt class="text-xs font-medium text-slate-500">Taxable Course Fee</dt>
+              <dd class="mt-0.5 font-semibold text-slate-900 tabular-nums">{{ course_structure.course_fee|floatformat:2 }} {{ course_structure.currency }}</dd>
+            </div>
+            <div>
+              <dt class="text-xs font-medium text-slate-500">GST Rate</dt>
+              <dd class="mt-0.5 font-semibold text-slate-900 tabular-nums">{{ course_structure.gst_rate|floatformat:2 }}%</dd>
+            </div>
+            <div>
+              <dt class="text-xs font-medium text-slate-500">GST Amount</dt>
+              <dd class="mt-0.5 font-semibold text-slate-900 tabular-nums">{{ course_structure.gst_amount|floatformat:2 }} {{ course_structure.currency }}</dd>
+            </div>
+            <div>
+              <dt class="text-xs font-medium text-slate-500">Total Payable</dt>
+              <dd class="mt-0.5 text-base font-bold text-indigo-700 tabular-nums">{{ course_structure.total_payable|floatformat:2 }} {{ course_structure.currency }}</dd>
+            </div>
+          </dl>
+        </div>
+
+        <div class="overflow-x-auto border-t border-slate-100">
+          <table class="min-w-full divide-y divide-slate-200 text-sm">
+            <thead>
+              <tr>
+                <th scope="col" class="ui-th">#</th>
+                <th scope="col" class="ui-th">Category</th>
+                <th scope="col" class="ui-th">Description</th>
+                <th scope="col" class="ui-th text-right">Amount</th>
+                <th scope="col" class="ui-th">Suggested Due Date</th>
+              </tr>
+            </thead>
+            <tbody class="divide-y divide-slate-100 bg-white">
+              {% for component in course_components %}
+                <tr>
+                  <td class="ui-td text-slate-500 tabular-nums">{{ component.sequence }}</td>
+                  <td class="ui-td text-slate-700">{{ component.get_category_display }}</td>
+                  <td class="ui-td font-medium text-slate-900">{{ component.description }}</td>
+                  <td class="ui-td text-right font-medium text-slate-900 tabular-nums">{{ component.amount|floatformat:2 }}</td>
+                  <td class="ui-td text-slate-600">{{ component.original_due_date|date:"d M Y"|default:"Stage-based (no date)" }}</td>
+                </tr>
+              {% endfor %}
+            </tbody>
+          </table>
+        </div>
+      </section>
+    {% endif %}
+
+    <!-- Option 2 Editor: Custom Student Fee Plan -->
+    <div x-show="feeOption === 'custom'" style="display: none;">
+      <fieldset :disabled="feeOption !== 'custom'" class="space-y-6">
+        <section class="ui-card p-6">
+          <h2 class="text-sm font-semibold text-slate-900 mb-4">Fee plan totals</h2>
+          <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
+            <div>
+              <label for="{{ custom_form.course_fee.id_for_label }}" class="block text-xs font-semibold uppercase tracking-wider text-slate-700">{{ custom_form.course_fee.label }} <span class="text-rose-600">*</span></label>
+              <div class="mt-1.5">{{ custom_form.course_fee }}</div>
+              {% for error in custom_form.course_fee.errors %}<p class="mt-1 text-xs font-medium text-rose-600">{{ error }}</p>{% endfor %}
+            </div>
+            <div>
+              <label for="{{ custom_form.gst_rate.id_for_label }}" class="block text-xs font-semibold uppercase tracking-wider text-slate-700">{{ custom_form.gst_rate.label }} <span class="text-rose-600">*</span></label>
+              <div class="mt-1.5">{{ custom_form.gst_rate }}</div>
+              <p class="mt-1 text-xs text-slate-500">{{ custom_form.gst_rate.help_text }}</p>
+              {% for error in custom_form.gst_rate.errors %}<p class="mt-1 text-xs font-medium text-rose-600">{{ error }}</p>{% endfor %}
+            </div>
+            <div class="sm:col-span-2">
+              <label for="{{ custom_form.notes.id_for_label }}" class="block text-xs font-semibold uppercase tracking-wider text-slate-700">{{ custom_form.notes.label }}</label>
+              <div class="mt-1.5">{{ custom_form.notes }}</div>
+              {% for error in custom_form.notes.errors %}<p class="mt-1 text-xs font-medium text-rose-600">{{ error }}</p>{% endfor %}
+            </div>
+          </div>
+          <p class="mt-3 text-xs text-slate-500">GST and total payable are calculated on the server. All components (stage-based charges + course installments) must add up exactly to the total payable.</p>
+        </section>
+
+        <section class="ui-card p-6">
+          <h2 class="text-sm font-semibold text-slate-900 mb-1">Stage-based charges</h2>
+          <p class="mb-4 text-xs text-slate-500">Application and admission charges carry no calendar due date and sit inside the approved total.</p>
+          <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+            <div class="sm:col-span-2">
+              <label for="{{ custom_form.application_description.id_for_label }}" class="block text-xs font-medium text-slate-700">{{ custom_form.application_description.label }}</label>
+              <div class="mt-1">{{ custom_form.application_description }}</div>
+              {% for error in custom_form.application_description.errors %}<p class="mt-1 text-xs font-medium text-rose-600">{{ error }}</p>{% endfor %}
+            </div>
+            <div>
+              <label for="{{ custom_form.application_amount.id_for_label }}" class="block text-xs font-medium text-slate-700">{{ custom_form.application_amount.label }}</label>
+              <div class="mt-1">{{ custom_form.application_amount }}</div>
+              {% for error in custom_form.application_amount.errors %}<p class="mt-1 text-xs font-medium text-rose-600">{{ error }}</p>{% endfor %}
+            </div>
+            <div class="sm:col-span-2">
+              <label for="{{ custom_form.admission_description.id_for_label }}" class="block text-xs font-medium text-slate-700">{{ custom_form.admission_description.label }}</label>
+              <div class="mt-1">{{ custom_form.admission_description }}</div>
+              {% for error in custom_form.admission_description.errors %}<p class="mt-1 text-xs font-medium text-rose-600">{{ error }}</p>{% endfor %}
+            </div>
+            <div>
+              <label for="{{ custom_form.admission_amount.id_for_label }}" class="block text-xs font-medium text-slate-700">{{ custom_form.admission_amount.label }}</label>
+              <div class="mt-1">{{ custom_form.admission_amount }}</div>
+              {% for error in custom_form.admission_amount.errors %}<p class="mt-1 text-xs font-medium text-rose-600">{{ error }}</p>{% endfor %}
+            </div>
+          </div>
+        </section>
+
+        <section class="ui-card p-6">
+          <div class="flex flex-wrap items-center justify-between gap-3 mb-1">
+            <h2 class="text-sm font-semibold text-slate-900">Course installments</h2>
+            <button type="button"
+                    @click="addInstallment()"
+                    class="inline-flex items-center gap-1.5 rounded-lg border border-indigo-200 bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 hover:bg-indigo-100 transition-colors cursor-pointer">
+              <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true">
+                <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+              </svg>
+              Add installment
+            </button>
+          </div>
+          <p class="mb-4 text-xs text-slate-500">Starts with 1 default installment. Add as many course installments as needed, each with a suggested target due date.</p>
+
+          {{ installment_formset.management_form }}
+
+          <div id="installment-rows" class="space-y-4">
+            {% for row_form in installment_formset %}
+              <div class="installment-row rounded-lg border border-slate-200 bg-slate-50/60 p-4 {% if row_form.DELETE.value %}hidden{% endif %}"
+                   data-deleted="{% if row_form.DELETE.value %}true{% else %}false{% endif %}">
+                <div class="hidden">{{ row_form.DELETE }}</div>
+                <div class="flex items-center justify-between gap-2 mb-3">
+                  <span class="installment-heading text-xs font-semibold uppercase tracking-wider text-slate-600">
+                    Course Installment {{ forloop.counter }}
+                  </span>
+                  <button type="button"
+                          @click="removeInstallment($el)"
+                          x-show="visibleCount > 1"
+                          class="text-xs font-medium text-rose-600 hover:text-rose-700 cursor-pointer">
+                    Remove
+                  </button>
+                </div>
+                <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                  <div>
+                    <label for="{{ row_form.description.id_for_label }}" class="block text-xs font-medium text-slate-700">{{ row_form.description.label }}</label>
+                    <div class="mt-1">{{ row_form.description }}</div>
+                    {% for error in row_form.description.errors %}<p class="mt-1 text-xs font-medium text-rose-600">{{ error }}</p>{% endfor %}
+                  </div>
+                  <div>
+                    <label for="{{ row_form.amount.id_for_label }}" class="block text-xs font-medium text-slate-700">{{ row_form.amount.label }}</label>
+                    <div class="mt-1">{{ row_form.amount }}</div>
+                    {% for error in row_form.amount.errors %}<p class="mt-1 text-xs font-medium text-rose-600">{{ error }}</p>{% endfor %}
+                  </div>
+                  <div>
+                    <label for="{{ row_form.due_date.id_for_label }}" class="block text-xs font-medium text-slate-700">{{ row_form.due_date.label }}</label>
+                    <div class="mt-1">{{ row_form.due_date }}</div>
+                    {% for error in row_form.due_date.errors %}<p class="mt-1 text-xs font-medium text-rose-600">{{ error }}</p>{% endfor %}
+                  </div>
+                </div>
+                {% for error in row_form.non_field_errors %}<p class="mt-2 text-xs font-medium text-rose-600">{{ error }}</p>{% endfor %}
+              </div>
+            {% endfor %}
+          </div>
+
+          <template id="installment-empty-row">
+            <div class="installment-row rounded-lg border border-slate-200 bg-slate-50/60 p-4" data-deleted="false">
+              <div class="hidden">{{ installment_formset.empty_form.DELETE }}</div>
+              <div class="flex items-center justify-between gap-2 mb-3">
+                <span class="installment-heading text-xs font-semibold uppercase tracking-wider text-slate-600">
+                  Course Installment
+                </span>
+                <button type="button"
+                        @click="removeInstallment($el)"
+                        x-show="visibleCount > 1"
+                        class="text-xs font-medium text-rose-600 hover:text-rose-700 cursor-pointer">
+                  Remove
+                </button>
+              </div>
+              <div class="grid grid-cols-1 gap-4 sm:grid-cols-3">
+                <div>
+                  <label for="{{ installment_formset.empty_form.description.id_for_label }}" class="block text-xs font-medium text-slate-700">{{ installment_formset.empty_form.description.label }}</label>
+                  <div class="mt-1">{{ installment_formset.empty_form.description }}</div>
+                </div>
+                <div>
+                  <label for="{{ installment_formset.empty_form.amount.id_for_label }}" class="block text-xs font-medium text-slate-700">{{ installment_formset.empty_form.amount.label }}</label>
+                  <div class="mt-1">{{ installment_formset.empty_form.amount }}</div>
+                </div>
+                <div>
+                  <label for="{{ installment_formset.empty_form.due_date.id_for_label }}" class="block text-xs font-medium text-slate-700">{{ installment_formset.empty_form.due_date.label }}</label>
+                  <div class="mt-1">{{ installment_formset.empty_form.due_date }}</div>
+                </div>
+              </div>
+            </div>
+          </template>
+
+          <div class="mt-5 rounded-lg border border-slate-200 bg-slate-50 p-4">
+            <div class="flex flex-wrap items-center justify-between gap-2 mb-2">
+              <span class="text-xs font-semibold uppercase tracking-wider text-slate-600">Live total preview (recalculated on server)</span>
+              <span x-show="Math.abs(difference) < 0.005 && totalPayable > 0"
+                    class="inline-flex items-center rounded-full bg-emerald-50 px-2.5 py-0.5 text-xs font-medium text-emerald-700 ring-1 ring-inset ring-emerald-600/20">
+                Balanced
+              </span>
+              <span x-show="Math.abs(difference) >= 0.005"
+                    class="inline-flex items-center rounded-full bg-amber-50 px-2.5 py-0.5 text-xs font-medium text-amber-700 ring-1 ring-inset ring-amber-600/20"
+                    x-text="difference > 0 ? 'Remaining: ' + formatMoney(difference) : 'Over by: ' + formatMoney(Math.abs(difference))">
+              </span>
+            </div>
+            <dl class="grid grid-cols-2 gap-3 text-sm sm:grid-cols-4">
+              <div>
+                <dt class="text-xs text-slate-500">GST preview</dt>
+                <dd class="font-semibold text-slate-900 tabular-nums" x-text="formatMoney(gstAmount)"></dd>
+              </div>
+              <div>
+                <dt class="text-xs text-slate-500">Total payable</dt>
+                <dd class="font-semibold text-indigo-700 tabular-nums" x-text="formatMoney(totalPayable)"></dd>
+              </div>
+              <div>
+                <dt class="text-xs text-slate-500">Components sum</dt>
+                <dd class="font-semibold text-slate-900 tabular-nums" x-text="formatMoney(componentsSum)"></dd>
+              </div>
+              <div>
+                <dt class="text-xs text-slate-500">Course installments</dt>
+                <dd class="font-semibold text-slate-900 tabular-nums" x-text="visibleCount"></dd>
+              </div>
+            </dl>
+          </div>
+        </section>
+      </fieldset>
+    </div>
+
+    <div class="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+      <a href="{% url 'admissions:admission_detail' admission.pk %}" class="ui-btn-secondary">Cancel</a>
+      <button type="submit" class="ui-btn-primary">
+        Enroll Student
+      </button>
+    </div>
+  </form>
+</div>
+
+<script>
+function enrollFeePlanForm(initialOption, hasActiveCourseStructure) {
+    return {
+        feeOption: initialOption || (hasActiveCourseStructure ? 'default' : 'custom'),
+        visibleCount: 1,
+        gstAmount: 0,
+        totalPayable: 0,
+        componentsSum: 0,
+        difference: 0,
+        init() {
+            this.refreshRows();
+            this.recalculate();
+        },
+        formatMoney(val) {
+            return Number(val || 0).toLocaleString('en-IN', {
+                minimumFractionDigits: 2,
+                maximumFractionDigits: 2,
+            });
+        },
+        refreshRows() {
+            const rows = document.querySelectorAll('#installment-rows .installment-row');
+            let count = 0;
+            rows.forEach((row) => {
+                const isDeleted = row.dataset.deleted === 'true';
+                if (!isDeleted) {
+                    count += 1;
+                    const heading = row.querySelector('.installment-heading');
+                    if (heading) {
+                        heading.textContent = `Course Installment ${count}`;
+                    }
+                } else {
+                    row.querySelectorAll('input').forEach((input) => {
+                        if (input.type !== 'checkbox') {
+                            input.removeAttribute('required');
+                        }
+                    });
+                }
+            });
+            this.visibleCount = count;
+        },
+        addInstallment() {
+            const totalInput = document.getElementById('id_installments-TOTAL_FORMS');
+            const container = document.getElementById('installment-rows');
+            const template = document.getElementById('installment-empty-row');
+            if (!totalInput || !container || !template) return;
+
+            const nextIndex = parseInt(totalInput.value, 10) || 0;
+            const html = template.innerHTML.replaceAll('__prefix__', String(nextIndex));
+            const wrapper = document.createElement('div');
+            wrapper.innerHTML = html.trim();
+            const newRow = wrapper.firstElementChild;
+            const descInput = newRow.querySelector('input[name$="-description"]');
+            if (descInput && !descInput.value) {
+                descInput.value = `Course Installment ${this.visibleCount + 1}`;
+            }
+            container.appendChild(newRow);
+            totalInput.value = String(nextIndex + 1);
+            this.refreshRows();
+            this.recalculate();
+        },
+        removeInstallment(buttonEl) {
+            if (this.visibleCount <= 1) return;
+            const row = buttonEl.closest('.installment-row');
+            if (!row) return;
+            const deleteCheckbox = row.querySelector('input[type="checkbox"][name$="-DELETE"]');
+            if (deleteCheckbox) {
+                deleteCheckbox.checked = true;
+            }
+            row.dataset.deleted = 'true';
+            row.classList.add('hidden');
+            this.refreshRows();
+            this.recalculate();
+        },
+        recalculate() {
+            const num = (el) => {
+                const parsed = parseFloat(el ? el.value : '');
+                return Number.isFinite(parsed) ? parsed : 0;
+            };
+            const courseFee = num(document.getElementById('id_course_fee'));
+            const gstRate = num(document.getElementById('id_gst_rate'));
+            this.gstAmount = Math.round(courseFee * gstRate) / 100;
+            this.totalPayable = Math.round((courseFee + this.gstAmount) * 100) / 100;
+
+            let sum = num(document.getElementById('id_application_amount'))
+                    + num(document.getElementById('id_admission_amount'));
+            document.querySelectorAll('#installment-rows .installment-row').forEach((row) => {
+                if (row.dataset.deleted === 'true') return;
+                const amountInput = row.querySelector('input[name$="-amount"]');
+                sum += num(amountInput);
+            });
+            this.componentsSum = Math.round(sum * 100) / 100;
+            this.difference = Math.round((this.totalPayable - this.componentsSum) * 100) / 100;
+        },
+    };
+}
+</script>
+{% endblock %}

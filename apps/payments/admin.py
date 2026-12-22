@@ -10,6 +10,7 @@ from apps.payments.models import (
     ReceiptSequence,
     Refund,
     RefundCreditAllocation,
+    RefundVoucherSequence,
 )
 
 
@@ -69,6 +70,12 @@ class ReceiptSequenceAdmin(ReadOnlyAdmin):
     list_filter = ("centre", "financial_year")
 
 
+@admin.register(RefundVoucherSequence)
+class RefundVoucherSequenceAdmin(ReadOnlyAdmin):
+    list_display = ("centre", "financial_year", "last_sequence")
+    list_filter = ("centre", "financial_year")
+
+
 @admin.register(InstallmentAllocation)
 class InstallmentAllocationAdmin(ReadOnlyAdmin):
     list_display = (
@@ -106,16 +113,24 @@ class AdvanceCreditAdmin(ReadOnlyAdmin):
 class RefundAdmin(ReadOnlyAdmin):
     list_display = (
         "id",
+        "voucher_number",
         "admission",
         "amount",
         "status",
         "mode",
+        "reference",
         "requested_by",
         "decided_by",
         "refunded_on",
     )
-    list_filter = ("status", "mode")
-    search_fields = ("admission__student__student_id", "reason", "decision_note")
+    list_filter = ("status", "mode", "source_type")
+    search_fields = (
+        "voucher_number",
+        "reference",
+        "admission__student__student_id",
+        "reason",
+        "decision_note",
+    )
     list_select_related = ("admission__student", "credit", "requested_by", "decided_by")
 
 

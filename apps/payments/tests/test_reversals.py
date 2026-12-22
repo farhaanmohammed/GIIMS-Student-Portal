@@ -266,7 +266,7 @@ class PaymentReversalTests(PaymentTestBase):
             request_key="pending-refund",
         )
 
-        with self.assertRaisesMessage(ValueError, "refunds against its credit"):
+        with self.assertRaisesMessage(ValueError, "refunds linked to it"):
             self.request(payment)
 
         self.assertFalse(PaymentReversal.objects.exists())
@@ -284,7 +284,7 @@ class PaymentReversalTests(PaymentTestBase):
         )
         decide_refund(refund, approve=True, actor=self.admin)
 
-        with self.assertRaisesMessage(ValueError, "refunds against its credit"):
+        with self.assertRaisesMessage(ValueError, "refunds linked to it"):
             self.request(payment)
 
     def test_rejection_leaves_everything_unchanged(self):

@@ -195,3 +195,6 @@ MAILERS = {
         ),
     },
 }
+
+# Financial controls
+GIIMS_ACCOUNTS_BACKDATE_DAYS = int(os.getenv("GIIMS_ACCOUNTS_BACKDATE_DAYS", "30"))

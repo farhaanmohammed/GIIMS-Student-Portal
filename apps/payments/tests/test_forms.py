@@ -31,7 +31,7 @@ class PaymentFormTests(PaymentTestBase):
         data = {
             "collection_centre": self.centre.pk,
             "amount": "50000.00",
-            "paid_on": "2026-07-15",
+            "paid_on": timezone.localdate().isoformat(),
             "mode": "CASH",
             "reference": "",
             "notes": "",
@@ -261,6 +261,40 @@ class RefundFormTests(PaymentTestBase):
         form = RefundForm()
 
         self.assertFalse(form.fields["credit"].queryset.exists())
+
+    def test_direct_refund_form_accepts_no_credit_lot_and_enforces_net_cap(self):
+        no_credit_admission = self.make_approved_plan().admission
+        self.make_payment(admission=no_credit_admission, amount=Decimal("10000.00"))
+
+        form = RefundForm(
+            {
+                "refund_source": RefundForm.SOURCE_DIRECT,
+                "amount": "5000.00",
+                "reason": REASON,
+                "mode": "BANK_TRANSFER",
+                "request_key": "direct-form-ok",
+            },
+            admission=no_credit_admission,
+        )
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertIsNone(form.cleaned_data["credit"])
+        self.assertEqual(form.cleaned_data["refund_source"], RefundForm.SOURCE_DIRECT)
+
+        over_form = RefundForm(
+            {
+                "refund_source": RefundForm.SOURCE_DIRECT,
+                "amount": "15000.00",
+                "reason": REASON,
+                "mode": "BANK_TRANSFER",
+                "request_key": "direct-form-over",
+            },
+            admission=no_credit_admission,
+        )
+        self.assertFalse(over_form.is_valid())
+        self.assertIn(
+            "exceeds the student's net collected amount",
+            " ".join(over_form.non_field_errors()),
+        )
 
 
 class DecisionFormTests(PaymentTestBase):

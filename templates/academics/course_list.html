@@ -1,36 +1,19 @@
 {% extends "base.html" %}
 
-{% block title %}Courses | GIIMS Student Portal{% endblock %}
-
-{% block extra_head %}
-<style>
-    .htmx-indicator { display: none; }
-    .htmx-request .htmx-indicator,
-    .htmx-request.htmx-indicator { display: inline-flex; }
-</style>
-{% endblock %}
+{% block title %}Courses | GIIMS Portal{% endblock %}
 
 {% block content %}
-<div class="max-w-7xl mx-auto space-y-6">
+<div class="mx-auto max-w-7xl space-y-5">
 
-    {% if messages %}
-        <div class="space-y-2" role="status" aria-live="polite">
-            {% for message in messages %}
-                <div class="rounded-lg border px-4 py-3 text-sm {% if message.tags == 'error' %}border-rose-200 bg-rose-50 text-rose-800{% else %}border-emerald-200 bg-emerald-50 text-emerald-800{% endif %}">
-                    {{ message }}
-                </div>
-            {% endfor %}
-        </div>
-    {% endif %}
+    {% include "components/_academics_tabs.html" %}
 
     <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
         <div>
-            <h1 class="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">Courses</h1>
-            <p class="mt-1 text-sm text-slate-500">Portal-wide course master records and their default duration.</p>
+            <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Courses</h1>
+            <p class="mt-0.5 text-sm text-slate-500">Portal-wide course master records and their default duration.</p>
         </div>
         {% if can_manage %}
-            <a href="{% url 'academics:course_create' %}"
-               class="inline-flex items-center justify-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-indigo-500 focus-visible:outline-2 focus-visible:outline-offset-2 focus-visible:outline-indigo-600 transition-colors">
+            <a href="{% url 'academics:course_create' %}" class="ui-btn-primary">
                 <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true">
                     <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
                 </svg>

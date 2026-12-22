@@ -27,6 +27,27 @@ class User(AbstractUser):
         default=False,
         help_text="Explicit privilege granting cross-centre visibility.",
     )
+    can_approve_due_dates = models.BooleanField(
+        default=False,
+        help_text=(
+            "Explicit privilege granting permission to apply or approve installment "
+            "due-date changes within accessible centres."
+        ),
+    )
+    can_approve_refunds = models.BooleanField(
+        default=False,
+        help_text=(
+            "Explicit privilege granting permission to approve or reject refund "
+            "requests within accessible centres."
+        ),
+    )
+    can_approve_reversals = models.BooleanField(
+        default=False,
+        help_text=(
+            "Explicit privilege granting permission to approve or reject payment "
+            "reversal requests within accessible centres."
+        ),
+    )
     centres = models.ManyToManyField(
         "centres.Centre",
         blank=True,
@@ -113,3 +134,55 @@ class User(AbstractUser):
     @property
     def is_management_role(self) -> bool:
         return self.role == self.Role.MANAGEMENT
+
+    @property
+    def has_due_date_approval_access(self) -> bool:
+        return bool(
+            self.is_superuser
+            or self.role in (self.Role.ADMIN, self.Role.MANAGEMENT)
+            or self.can_approve_due_dates
+        )
+
+    @property
+    def has_refund_approval_access(self) -> bool:
+        return bool(
+            self.is_superuser
+            or self.role in (self.Role.ADMIN, self.Role.MANAGEMENT)
+            or self.can_approve_refunds
+        )
+
+    @property
+    def has_reversal_approval_access(self) -> bool:
+        return bool(
+            self.is_superuser
+            or self.role in (self.Role.ADMIN, self.Role.MANAGEMENT)
+            or self.can_approve_reversals
+        )
+
+    @property
+    def has_any_approval_access(self) -> bool:
+        return bool(
+            self.has_due_date_approval_access
+            or self.has_refund_approval_access
+            or self.has_reversal_approval_access
+        )
+
+    @property
+    def can_view_due_date_requests(self) -> bool:
+        return bool(self.has_due_date_approval_access or self.role == self.Role.ACCOUNTS)
+
+    @property
+    def can_view_refund_requests(self) -> bool:
+        return bool(self.has_refund_approval_access or self.role == self.Role.ACCOUNTS)
+
+    @property
+    def can_view_reversal_requests(self) -> bool:
+        return bool(self.has_reversal_approval_access or self.role == self.Role.ACCOUNTS)
+
+    @property
+    def can_view_any_approval_queue(self) -> bool:
+        return bool(
+            self.can_view_due_date_requests
+            or self.can_view_refund_requests
+            or self.can_view_reversal_requests
+        )

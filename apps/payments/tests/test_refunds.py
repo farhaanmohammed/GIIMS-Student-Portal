@@ -1,9 +1,9 @@
 """Refund request/decision workflow against advance-credit lots."""
 
-from datetime import date
 from decimal import Decimal
 
 from django.core.exceptions import PermissionDenied
+from django.urls import reverse
 from django.utils import timezone
 
 from apps.payments.models import (
@@ -14,9 +14,11 @@ from apps.payments.models import (
     Refund,
     RefundCreditAllocation,
 )
+from apps.payments.selectors import approved_refund_total, net_refundable_amount
 from apps.payments.services import (
     decide_payment_reversal,
     decide_refund,
+    request_direct_refund,
     request_payment_reversal,
     request_refund,
 )
@@ -150,7 +152,13 @@ class RefundTests(PaymentTestBase):
 
     def test_admin_and_management_can_approve(self):
         first = self.request(amount=Decimal("10000.00"), key="approve-admin")
-        approved = decide_refund(first, approve=True, actor=self.admin, note="Approved.")
+        approved = decide_refund(
+            first,
+            approve=True,
+            actor=self.admin,
+            note="Approved.",
+            reference="UTR-ADMIN-001",
+        )
 
         approved.refresh_from_db()
         self.assertEqual(approved.status, Refund.Status.APPROVED)
@@ -158,6 +166,8 @@ class RefundTests(PaymentTestBase):
         self.assertIsNotNone(approved.decided_at)
         self.assertEqual(approved.decision_note, "Approved.")
         self.assertEqual(approved.refunded_on, timezone.localdate())
+        self.assertEqual(approved.reference, "UTR-ADMIN-001")
+        self.assertEqual(approved.voucher_number, f"GIIMS/{self.centre.code}/FY26-27/RF/000001")
         self.lot.refresh_from_db()
         self.assertEqual(self.lot.remaining_amount, Decimal("42350.00"))
         self.assertEqual(
@@ -173,19 +183,29 @@ class RefundTests(PaymentTestBase):
         )
 
         second = self.request(amount=Decimal("5000.00"), key="approve-management")
-        decided = decide_refund(second, approve=True, actor=self.management)
+        decided = decide_refund(
+            second, approve=True, actor=self.management, reference="UTR-MGMT-002"
+        )
         decided.refresh_from_db()
         self.assertEqual(decided.status, Refund.Status.APPROVED)
         self.assertEqual(decided.decided_by, self.management)
+        self.assertEqual(decided.voucher_number, f"GIIMS/{self.centre.code}/FY26-27/RF/000002")
         self.lot.refresh_from_db()
         self.assertEqual(self.lot.remaining_amount, Decimal("37350.00"))
 
     def test_approval_records_the_actual_refund_date(self):
         refund = self.request()
-        decide_refund(refund, approve=True, actor=self.admin, refunded_on=date(2026, 8, 1))
+        today = timezone.localdate()
+        decide_refund(
+            refund,
+            approve=True,
+            actor=self.admin,
+            refunded_on=today,
+            reference="UTR-DATE-001",
+        )
 
         refund.refresh_from_db()
-        self.assertEqual(refund.refunded_on, date(2026, 8, 1))
+        self.assertEqual(refund.refunded_on, today)
 
     def test_rejection_leaves_credit_untouched(self):
         refund = self.request()
@@ -212,7 +232,7 @@ class RefundTests(PaymentTestBase):
 
     def test_full_refund_depletes_the_lot(self):
         refund = self.request(amount=Decimal("52350.00"))
-        decide_refund(refund, approve=True, actor=self.admin)
+        decide_refund(refund, approve=True, actor=self.admin, reference="UTR-FULL-001")
 
         self.lot.refresh_from_db()
         self.assertEqual(self.lot.remaining_amount, Decimal("0.00"))
@@ -220,7 +240,7 @@ class RefundTests(PaymentTestBase):
 
     def test_a_decided_refund_cannot_be_decided_again(self):
         refund = self.request()
-        decide_refund(refund, approve=True, actor=self.admin)
+        decide_refund(refund, approve=True, actor=self.admin, reference="UTR-ONCE-001")
         refund.refresh_from_db()
 
         with self.assertRaisesMessage(ValueError, "Only pending refunds"):
@@ -231,7 +251,7 @@ class RefundTests(PaymentTestBase):
 
     def test_approved_refund_reduces_the_amount_available_for_the_next_one(self):
         first = self.request(amount=Decimal("30000.00"), key="first-refund")
-        decide_refund(first, approve=True, actor=self.admin)
+        decide_refund(first, approve=True, actor=self.admin, reference="UTR-FIRST-001")
 
         with self.assertRaisesMessage(ValueError, "exceeds the available refundable credit"):
             self.request(amount=Decimal("30000.00"), key="second-refund")
@@ -250,7 +270,7 @@ class RefundTests(PaymentTestBase):
         }
 
         refund = self.request()
-        decide_refund(refund, approve=True, actor=self.admin)
+        decide_refund(refund, approve=True, actor=self.admin, reference="UTR-ORIG-001")
 
         self.payment.refresh_from_db()
         self.payment.receipt.refresh_from_db()
@@ -261,3 +281,194 @@ class RefundTests(PaymentTestBase):
         self.assertEqual(self.payment.receipt.number, receipt_before["number"])
         self.assertEqual(self.payment.receipt.status, Receipt.Status.ACTIVE)
         self.assertEqual(receipt_before["status"], Receipt.Status.ACTIVE)
+
+
+class DirectRefundTests(PaymentTestBase):
+    def setUp(self):
+        super().setUp()
+        self.plan = self.make_approved_plan()
+        self.admission = self.plan.admission
+        # Fully allocated payment (no advance credit lot created)
+        self.payment = self.make_payment(admission=self.admission, amount=Decimal("11000.00"))
+        self.assertFalse(self.payment.credit_lots.exists())
+
+    def test_direct_refund_request_approve_preserves_payment_receipt_and_allocations(self):
+        allocation_count = self.payment.allocations.count()
+        refund = request_direct_refund(
+            self.admission,
+            amount=Decimal("6000.00"),
+            reason="Student discontinued course after orientation.",
+            mode="BANK_TRANSFER",
+            actor=self.accounts,
+            request_key="direct-refund-1",
+            original_payment=self.payment,
+        )
+        self.assertEqual(refund.source_type, Refund.Source.DIRECT)
+        self.assertIsNone(refund.credit)
+        self.assertEqual(refund.status, Refund.Status.PENDING)
+        self.assertEqual(net_refundable_amount(self.admission), Decimal("11000.00"))
+
+        # Approving finalizes the refund without altering payment, receipt, or allocations
+        today = timezone.localdate()
+        decide_refund(
+            refund,
+            approve=True,
+            actor=self.admin,
+            note="Approved discontinuation refund.",
+            refunded_on=today,
+            reference="UTR-DIRECT-001",
+        )
+        refund.refresh_from_db()
+        self.assertEqual(refund.status, Refund.Status.APPROVED)
+        self.assertEqual(refund.refunded_on, today)
+        self.assertEqual(refund.reference, "UTR-DIRECT-001")
+        self.assertEqual(refund.voucher_number, f"GIIMS/{self.centre.code}/FY26-27/RF/000001")
+        self.assertEqual(approved_refund_total(self.admission), Decimal("6000.00"))
+        self.assertEqual(net_refundable_amount(self.admission), Decimal("5000.00"))
+        self.assertFalse(RefundCreditAllocation.objects.filter(refund=refund).exists())
+
+        self.payment.refresh_from_db()
+        self.payment.receipt.refresh_from_db()
+        self.assertEqual(self.payment.status, Payment.Status.POSTED)
+        self.assertEqual(self.payment.receipt.status, Receipt.Status.ACTIVE)
+        self.assertEqual(self.payment.allocations.filter(status="ACTIVE").count(), allocation_count)
+
+    def test_direct_refund_rejects_excess_and_second_pending_race(self):
+        with self.assertRaisesMessage(ValueError, "net collected amount"):
+            request_direct_refund(
+                self.admission,
+                amount=Decimal("12000.00"),
+                reason="Attempting to refund more than paid.",
+                mode="CASH",
+                actor=self.accounts,
+                request_key="direct-excess",
+            )
+
+        first = request_direct_refund(
+            self.admission,
+            amount=Decimal("8000.00"),
+            reason="First pending direct refund request.",
+            mode="CASH",
+            actor=self.accounts,
+            request_key="direct-race-1",
+        )
+        with self.assertRaisesMessage(ValueError, "pending refund requests"):
+            request_direct_refund(
+                self.admission,
+                amount=Decimal("8000.00"),
+                reason="Second pending direct refund request.",
+                mode="CASH",
+                actor=self.accounts,
+                request_key="direct-race-2",
+            )
+        decide_refund(first, approve=True, actor=self.admin)
+
+    def test_reversal_blocked_when_direct_refund_linked_or_exceeds_remaining_total(self):
+        second_payment = self.make_payment(admission=self.admission, amount=Decimal("5000.00"))
+        refund = request_direct_refund(
+            self.admission,
+            amount=Decimal("12000.00"),
+            reason="Direct refund covering most of collected fees.",
+            mode="BANK_TRANSFER",
+            actor=self.accounts,
+            request_key="direct-rev-guard",
+            original_payment=self.payment,
+        )
+        decide_refund(refund, approve=True, actor=self.admin, reference="UTR-REV-GUARD")
+
+        with self.assertRaisesMessage(ValueError, "refunds linked to it"):
+            request_payment_reversal(
+                self.payment,
+                reason="Should fail because direct refund references it.",
+                actor=self.accounts,
+                request_key="rev-linked-direct",
+            )
+
+        with self.assertRaisesMessage(ValueError, "refunds depend"):
+            request_payment_reversal(
+                second_payment,
+                reason="Should fail because remaining paid would drop below refunded.",
+                actor=self.accounts,
+                request_key="rev-balance-direct",
+            )
+
+    def test_views_show_button_without_credit_submit_queue_and_reports(self):
+        self.client.force_login(self.accounts)
+
+        # Payment detail shows Request refund even with 0 advance credit
+        detail = self.client.get(reverse("payments:payment_detail", args=[self.payment.pk]))
+        self.assertEqual(detail.status_code, 200)
+        self.assertContains(detail, "Request refund")
+        self.assertContains(detail, "No advance credit is available to apply.")
+
+        # GET refund form defaults to direct mode
+        form_get = self.client.get(
+            reverse("payments:refund_request"),
+            {"admission": self.admission.pk, "payment": self.payment.pk},
+        )
+        self.assertEqual(form_get.status_code, 200)
+        self.assertEqual(form_get.context["selected_source"], "direct")
+
+        # POST direct refund
+        form_post = self.client.post(
+            reverse("payments:refund_request"),
+            {
+                "admission": self.admission.pk,
+                "payment": self.payment.pk,
+                "refund_source": "direct",
+                "amount": "4000.00",
+                "mode": "BANK_TRANSFER",
+                "reason": "Student requested partial refund for discontinuation.",
+                "request_key": "view-direct-refund-1",
+            },
+        )
+        self.assertRedirects(form_post, reverse("payments:payment_detail", args=[self.payment.pk]))
+        self.assertTrue(Refund.objects.filter(source_type=Refund.Source.DIRECT).exists())
+
+        # Refund queue displays Direct fee refund cleanly (read-only for accounts)
+        queue_resp = self.client.get(reverse("payments:refund_list"))
+        self.assertEqual(queue_resp.status_code, 200)
+        self.assertContains(queue_resp, "Direct fee refund")
+        self.assertFalse(queue_resp.context["can_decide"])
+
+        # Adjustments HTML/CSV/PDF render without "Lot #None"
+        adj_html = self.client.get(reverse("reports:adjustments_report"))
+        self.assertEqual(adj_html.status_code, 200)
+        self.assertContains(adj_html, "Direct fee refund")
+        self.assertNotContains(adj_html, "Lot #None")
+
+        adj_csv = self.client.get(reverse("reports:adjustments_report_csv"))
+        self.assertEqual(adj_csv.status_code, 200)
+        csv_body = adj_csv.content.decode("utf-8")
+        self.assertIn("Direct Fee Refund", csv_body)
+        self.assertNotIn("Lot #None", csv_body)
+
+        adj_pdf = self.client.get(reverse("reports:adjustments_report_pdf"))
+        self.assertEqual(adj_pdf.status_code, 200)
+        self.assertTrue(adj_pdf.content.startswith(b"%PDF"))
+
+        # Student Fee Ledger shows Refunds table
+        ledger_resp = self.client.get(reverse("reports:student_ledger", args=[self.admission.pk]))
+        self.assertEqual(ledger_resp.status_code, 200)
+        self.assertContains(ledger_resp, "Direct fee refund")
+
+    def test_decide_refund_lock_query_avoids_outer_joins_for_postgres(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+
+        refund = request_direct_refund(
+            self.admission,
+            amount=Decimal("2000.00"),
+            reason="Regression check for Postgres FOR UPDATE outer join error.",
+            mode="CASH",
+            actor=self.accounts,
+            request_key="direct-pg-lock-check",
+            original_payment=None,
+        )
+        with CaptureQueriesContext(connection) as ctx:
+            decide_refund(refund, approve=True, actor=self.admin)
+
+        for query in ctx.captured_queries:
+            sql = query["sql"].upper()
+            if 'FROM "PAYMENTS_REFUND"' in sql or "FROM PAYMENTS_REFUND" in sql:
+                self.assertNotIn("LEFT OUTER JOIN", sql)

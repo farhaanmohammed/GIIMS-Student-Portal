@@ -1,15 +1,20 @@
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
 from django.contrib.auth import get_user_model
 from django.test import TestCase
 from django.urls import reverse
+from django.utils import timezone
 
 from apps.academics.models import AcademicYear, Batch, Course
 from apps.admissions.models import Admission
 from apps.centres.models import Centre
 from apps.fees.models import FeeInstallment
-from apps.fees.services import FeeComponent, approve_fee_plan, create_draft_fee_plan
+from apps.fees.services import (
+    FeeComponent,
+    apply_due_date_revision,
+    create_custom_fee_plan_for_admission,
+)
 from apps.payments.models import AdvanceCredit, FinancialAuditEvent, Payment, PaymentMode, Receipt
 from apps.payments.services import (
     decide_payment_reversal,
@@ -21,6 +26,7 @@ from apps.payments.services import (
 from apps.reports.selectors import (
     build_adjustments_report,
     build_collection_report,
+    build_due_date_reminders,
     build_outstanding_report,
     build_overdue_installments_report,
     build_student_ledger,
@@ -176,6 +182,10 @@ class Phase6ReportsAndReceiptsTestCase(TestCase):
             batch=cls.batch_kochi,
             status=Admission.Status.ENROLLED,
         )
+        Admission.objects.filter(pk=cls.admission_kochi.pk).update(
+            enquired_at=timezone.make_aware(datetime(2026, 4, 1, 9, 0))
+        )
+        cls.admission_kochi.refresh_from_db()
 
         cls.student_calicut = Student.objects.create(
             student_id="CL-BBA-CL-01-BBA_001",
@@ -201,17 +211,20 @@ class Phase6ReportsAndReceiptsTestCase(TestCase):
             batch=cls.batch_calicut,
             status=Admission.Status.ENROLLED,
         )
+        Admission.objects.filter(pk=cls.admission_calicut.pk).update(
+            enquired_at=timezone.make_aware(datetime(2026, 4, 1, 9, 0))
+        )
+        cls.admission_calicut.refresh_from_db()
 
         # Create and approve fee plan for Kochi admission (course_fee=100,000 + 18% GST = 118,000)
         # Installment 3 (Term 1 Tuition, 25,000) is due 2026-05-01 (overdue as of 2026-06-15)
-        cls.plan_kochi = create_draft_fee_plan(
+        cls.plan_kochi = create_custom_fee_plan_for_admission(
             cls.admission_kochi,
             course_fee=Decimal("100000.00"),
             gst_rate=Decimal("18.00"),
             components=_six_components(),
-            actor=cls.accounts_kochi,
+            actor=cls.admin_user,
         )
-        approve_fee_plan(cls.plan_kochi, cls.admin_user)
         cls.kochi_installments = list(cls.plan_kochi.installments.order_by("sequence"))
         cls.inst_kochi_app = cls.kochi_installments[0]  # 1,000
         cls.inst_kochi_adm = cls.kochi_installments[1]  # 10,000
@@ -225,7 +238,7 @@ class Phase6ReportsAndReceiptsTestCase(TestCase):
             paid_on=date(2026, 5, 10),
             mode=PaymentMode.UPI,
             collection_centre=cls.centre_kochi,
-            actor=cls.accounts_kochi,
+            actor=cls.admin_user,
             reference="=UPI-REF-001",  # starts with '=' to test CSV formula neutralization
             allocations=[
                 {"installment": cls.inst_kochi_app, "amount": Decimal("1000.00")},
@@ -235,14 +248,13 @@ class Phase6ReportsAndReceiptsTestCase(TestCase):
         )
 
         # Create and approve fee plan for Calicut admission (total 118,000)
-        cls.plan_calicut = create_draft_fee_plan(
+        cls.plan_calicut = create_custom_fee_plan_for_admission(
             cls.admission_calicut,
             course_fee=Decimal("100000.00"),
             gst_rate=Decimal("18.00"),
             components=_six_components(),
-            actor=cls.accounts_calicut,
+            actor=cls.admin_user,
         )
-        approve_fee_plan(cls.plan_calicut, cls.admin_user)
         cls.calicut_installments = list(cls.plan_calicut.installments.order_by("sequence"))
         cls.payment_calicut = record_payment(
             cls.admission_calicut,
@@ -250,7 +262,7 @@ class Phase6ReportsAndReceiptsTestCase(TestCase):
             paid_on=date(2026, 5, 12),
             mode=PaymentMode.BANK_TRANSFER,
             collection_centre=cls.centre_calicut,
-            actor=cls.accounts_calicut,
+            actor=cls.admin_user,
             reference="NEFT-CL-01",
             allocations=[
                 {"installment": cls.calicut_installments[0], "amount": Decimal("1000.00")},
@@ -381,6 +393,70 @@ class Phase6ReportsAndReceiptsTestCase(TestCase):
             404,
         )
 
+    def test_student_ledger_as_of_date_recomputes_snapshot_and_renders_banner(self):
+        # Add an overpayment on 2026-05-20 and approve a 3,000 refund on 2026-05-22
+        overpay = record_payment(
+            self.admission_kochi,
+            amount=Decimal("5000.00"),
+            paid_on=date(2026, 5, 20),
+            mode=PaymentMode.BANK_TRANSFER,
+            reference="NEFT-LEDGER-ASOF-1",
+            collection_centre=self.centre_kochi,
+            actor=self.admin_user,
+            allocations=[],
+        )
+        lot = AdvanceCredit.objects.get(source_payment=overpay)
+        refund = request_refund(
+            lot,
+            amount=Decimal("3000.00"),
+            reason="Refund after initial payment date for as-of ledger test.",
+            mode=PaymentMode.CASH,
+            actor=self.accounts_kochi,
+            request_key="ledger-asof-refund-1",
+        )
+        decide_refund(
+            refund,
+            approve=True,
+            actor=self.admin_user,
+            refunded_on=date(2026, 5, 22),
+        )
+
+        # Before payment_kochi (2026-05-10): zero payments, zero refunds, full billed outstanding
+        before_all = build_student_ledger(self.admission_kochi, as_of=date(2026, 5, 1))
+        self.assertEqual(before_all.payments, [])
+        self.assertEqual(before_all.refunds, [])
+        self.assertEqual(before_all.summary.total_collected, Decimal("0.00"))
+        self.assertEqual(before_all.summary.total_paid, Decimal("0.00"))
+        self.assertEqual(before_all.summary.total_outstanding, Decimal("118000.00"))
+        self.assertEqual(before_all.summary.available_credit, Decimal("0.00"))
+
+        # Between overpayment (2026-05-20) and refund (2026-05-22): 5,000 credit, 0 refunded
+        between = build_student_ledger(self.admission_kochi, as_of=date(2026, 5, 21))
+        self.assertEqual(between.summary.total_collected, Decimal("31000.00"))
+        self.assertEqual(between.summary.total_refunded, Decimal("0.00"))
+        self.assertEqual(between.summary.available_credit, Decimal("5000.00"))
+
+        # After refund (2026-05-22): 2,000 credit remaining, 3,000 refunded
+        after = build_student_ledger(self.admission_kochi, as_of=date(2026, 5, 25))
+        self.assertEqual(after.summary.total_collected, Decimal("31000.00"))
+        self.assertEqual(after.summary.total_refunded, Decimal("3000.00"))
+        self.assertEqual(after.summary.net_collected, Decimal("28000.00"))
+        self.assertEqual(after.summary.available_credit, Decimal("2000.00"))
+
+        # Future as_of date marks upcoming installments overdue and renders snapshot banner
+        future = build_student_ledger(self.admission_kochi, as_of=date(2027, 6, 1))
+        self.assertEqual(future.summary.overdue_outstanding, Decimal("92000.00"))
+
+        self.client.force_login(self.accounts_kochi)
+        resp = self.client.get(
+            reverse("reports:student_ledger", args=[self.admission_kochi.pk]),
+            {"as_of": "2026-05-01"},
+        )
+        self.assertEqual(resp.status_code, 200)
+        self.assertContains(resp, "Showing student fee ledger snapshot as of")
+        self.assertContains(resp, "Reset to Today")
+        self.assertContains(resp, "118000.00")
+
     def test_outstanding_and_overdue_reports_respect_centre_scope_and_as_of_date(self):
         # Kochi user sees only Kochi admission in outstanding report
         kochi_out = build_outstanding_report(self.accounts_kochi, as_of=date(2026, 6, 15))
@@ -436,8 +512,9 @@ class Phase6ReportsAndReceiptsTestCase(TestCase):
             amount=Decimal("5000.00"),
             paid_on=date(2026, 5, 20),
             mode=PaymentMode.BANK_TRANSFER,
+            reference="NEFT-OVERPAY-01",
             collection_centre=self.centre_kochi,
-            actor=self.accounts_kochi,
+            actor=self.admin_user,
             allocations=[],
         )
         credit_lot = AdvanceCredit.objects.get(source_payment=overpay)
@@ -455,6 +532,7 @@ class Phase6ReportsAndReceiptsTestCase(TestCase):
             actor=self.admin_user,
             note="Approved bank refund",
             refunded_on=date(2026, 5, 22),
+            reference="NEFT-REFUND-01",
         )
 
         adj = build_adjustments_report(self.accounts_kochi)
@@ -586,3 +664,308 @@ class Phase6ReportsAndReceiptsTestCase(TestCase):
                     self.assertNotIn(inactive_user, list(res.context["collector_options"]))
                 if "actor_options" in res.context:
                     self.assertNotIn(inactive_user, list(res.context["actor_options"]))
+
+
+class DueDateRemindersTests(TestCase):
+    @classmethod
+    def setUpTestData(cls):
+        cls.centre_kochi = Centre.objects.create(code="RKC", name="Kochi Reminders")
+        cls.centre_calicut = Centre.objects.create(code="RCL", name="Calicut Reminders")
+        cls.year = AcademicYear.objects.create(
+            label="2026-2027-R",
+            start_date=date(2026, 4, 1),
+            end_date=date(2027, 3, 31),
+            is_active=True,
+        )
+        cls.course = Course.objects.create(code="REM-01", name="Reminders Course", is_active=True)
+        cls.batch_kochi = Batch.objects.create(
+            centre=cls.centre_kochi,
+            course=cls.course,
+            academic_year=cls.year,
+            code="RK1",
+            start_date=date(2026, 7, 1),
+            end_date=date(2027, 6, 30),
+            is_active=True,
+        )
+        cls.batch_calicut = Batch.objects.create(
+            centre=cls.centre_calicut,
+            course=cls.course,
+            academic_year=cls.year,
+            code="RC1",
+            start_date=date(2026, 7, 1),
+            end_date=date(2027, 6, 30),
+            is_active=True,
+        )
+        cls.admin = User.objects.create_superuser(
+            username="rem_admin", password="testpassword123", role=User.Role.ADMIN
+        )
+        cls.accounts_kochi = User.objects.create_user(
+            username="rem_accounts_kc",
+            password="testpassword123",
+            role=User.Role.ACCOUNTS,
+            primary_centre=cls.centre_kochi,
+        )
+        cls.accounts_kochi.centres.add(cls.centre_kochi)
+        cls.admissions_kochi = User.objects.create_user(
+            username="rem_admissions_kc",
+            password="testpassword123",
+            role=User.Role.ADMISSIONS,
+            primary_centre=cls.centre_kochi,
+        )
+        cls.admissions_kochi.centres.add(cls.centre_kochi)
+
+        # Student in Kochi with:
+        # - c1 overdue (2026-06-10)
+        # - c2 due today (2026-06-15)
+        # - c3 upcoming in 5 days (2026-06-20)
+        # - c4 upcoming in 20 days (2026-07-05)
+        cls.student_kc = Student.objects.create(
+            first_name="=Meera",
+            last_name="Nair",
+            date_of_birth=date(2002, 1, 1),
+            gender="FEMALE",
+            phone="9111111111",
+            address_line1="1 Road",
+            city="Kochi",
+            state="Kerala",
+            pincode="682001",
+            guardian_name="Guardian",
+            guardian_phone="9111111112",
+            guardian_relation="Mother",
+            student_id="RKC-REM-001",
+        )
+        cls.adm_kc = Admission.objects.create(
+            student=cls.student_kc,
+            centre=cls.centre_kochi,
+            course=cls.course,
+            academic_year=cls.year,
+            batch=cls.batch_kochi,
+            status=Admission.Status.ENROLLED,
+        )
+        Admission.objects.filter(pk=cls.adm_kc.pk).update(
+            enquired_at=timezone.make_aware(datetime(2026, 4, 1, 9, 0))
+        )
+        cls.adm_kc.refresh_from_db()
+        cls.plan_kc = create_custom_fee_plan_for_admission(
+            cls.adm_kc,
+            course_fee=Decimal("100000.00"),
+            gst_rate=Decimal("18.00"),
+            components=_six_components(
+                c1=(Decimal("25000.00"), date(2026, 6, 10)),
+                c2=(Decimal("25000.00"), date(2026, 6, 15)),
+                c3=(Decimal("25000.00"), date(2026, 6, 20)),
+                c4=(Decimal("32000.00"), date(2026, 7, 5)),
+            ),
+            actor=cls.admin,
+        )
+        # Partially pay c1 (10,000 -> 15,000 remaining)
+        cls.inst_c1 = cls.plan_kc.installments.get(sequence=3)
+        cls.inst_c2 = cls.plan_kc.installments.get(sequence=4)
+        cls.inst_c3 = cls.plan_kc.installments.get(sequence=5)
+        cls.inst_c4 = cls.plan_kc.installments.get(sequence=6)
+        record_payment(
+            cls.adm_kc,
+            amount=Decimal("10000.00"),
+            paid_on=date(2026, 6, 12),
+            mode=PaymentMode.UPI,
+            reference="UPI-REM-001",
+            collection_centre=cls.centre_kochi,
+            actor=cls.admin,
+            allocations=[{"installment": cls.inst_c1, "amount": Decimal("10000.00")}],
+        )
+
+        # Student in Calicut (must be invisible to Kochi accounts)
+        cls.student_cl = Student.objects.create(
+            first_name="Arjun",
+            last_name="Das",
+            date_of_birth=date(2002, 2, 2),
+            gender="MALE",
+            phone="9222222222",
+            address_line1="2 Road",
+            city="Calicut",
+            state="Kerala",
+            pincode="673001",
+            guardian_name="Guardian",
+            guardian_phone="9222222223",
+            guardian_relation="Father",
+            student_id="RCL-REM-001",
+        )
+        cls.adm_cl = Admission.objects.create(
+            student=cls.student_cl,
+            centre=cls.centre_calicut,
+            course=cls.course,
+            academic_year=cls.year,
+            batch=cls.batch_calicut,
+            status=Admission.Status.ENROLLED,
+        )
+        create_custom_fee_plan_for_admission(
+            cls.adm_cl,
+            course_fee=Decimal("100000.00"),
+            gst_rate=Decimal("18.00"),
+            components=_six_components(
+                c1=(Decimal("25000.00"), date(2026, 6, 15)),
+                c2=(Decimal("25000.00"), date(2026, 6, 16)),
+                c3=(Decimal("25000.00"), date(2026, 11, 1)),
+                c4=(Decimal("32000.00"), date(2027, 2, 1)),
+            ),
+            actor=cls.admin,
+        )
+
+    def test_buckets_window_partial_payment_and_stage_exclusion(self):
+        as_of = date(2026, 6, 15)
+
+        # Due today is NOT in overdue report
+        _, overdue_rows, _ = build_overdue_installments_report(self.accounts_kochi, as_of=as_of)
+        self.assertEqual([r.installment.pk for r in overdue_rows], [self.inst_c1.pk])
+
+        # 7-day window includes c1 (OVERDUE), c2 (DUE_TODAY), c3 (UPCOMING); excludes c4 & stage
+        report_7 = build_due_date_reminders(self.accounts_kochi, as_of=as_of, window_days=7)
+        self.assertEqual(report_7.overdue_count, 1)
+        self.assertEqual(report_7.overdue_total, Decimal("15000.00"))
+        self.assertEqual(report_7.due_today_count, 1)
+        self.assertEqual(report_7.due_today_total, Decimal("25000.00"))
+        self.assertEqual(report_7.upcoming_count, 1)
+        self.assertEqual(report_7.upcoming_total, Decimal("25000.00"))
+        self.assertEqual(report_7.total_outstanding, Decimal("65000.00"))
+        self.assertEqual(
+            [(r.installment.pk, r.status) for r in report_7.rows],
+            [
+                (self.inst_c1.pk, "OVERDUE"),
+                (self.inst_c2.pk, "DUE_TODAY"),
+                (self.inst_c3.pk, "UPCOMING"),
+            ],
+        )
+
+        # 30-day window adds c4 (due 2026-07-05)
+        report_30 = build_due_date_reminders(self.accounts_kochi, as_of=as_of, window_days=30)
+        self.assertEqual(report_30.upcoming_count, 2)
+        self.assertEqual(report_30.upcoming_total, Decimal("57000.00"))
+
+        # Bucket filter returns only matching rows while keeping summary counts
+        due_today_only = build_due_date_reminders(
+            self.accounts_kochi, as_of=as_of, window_days=7, bucket="DUE_TODAY"
+        )
+        self.assertEqual([r.installment.pk for r in due_today_only.rows], [self.inst_c2.pk])
+        self.assertEqual(due_today_only.overdue_count, 1)
+        self.assertEqual(due_today_only.due_today_count, 1)
+        self.assertEqual(due_today_only.upcoming_count, 1)
+
+    def test_revision_moves_installment_between_buckets(self):
+        # Pay c2 off -> excluded from reminders
+        record_payment(
+            self.adm_kc,
+            amount=Decimal("25000.00"),
+            paid_on=date(2026, 6, 15),
+            mode=PaymentMode.CASH,
+            collection_centre=self.centre_kochi,
+            actor=self.admin,
+            allocations=[{"installment": self.inst_c2, "amount": Decimal("25000.00")}],
+        )
+        # Revise c1 from 2026-06-10 (overdue) to 2026-06-15 (due today)
+        apply_due_date_revision(
+            self.inst_c1,
+            revised_due_date=date(2026, 6, 15),
+            reason="Revised target date to today after student request.",
+            actor=self.admin,
+        )
+
+        report = build_due_date_reminders(
+            self.accounts_kochi, as_of=date(2026, 6, 15), window_days=7
+        )
+        self.assertEqual(report.overdue_count, 0)
+        self.assertEqual(report.due_today_count, 1)
+        self.assertEqual(report.rows[0].installment.pk, self.inst_c1.pk)
+        self.assertEqual(report.rows[0].original_due_date, date(2026, 6, 10))
+        self.assertEqual(report.rows[0].effective_due_date, date(2026, 6, 15))
+
+    def test_views_permissions_scoping_csv_and_dashboard(self):
+        # Create one ENQUIRED student in Kochi and one in Calicut for dashboard tab checks
+        enq_kc_student = Student.objects.create(
+            first_name="KochiEnq",
+            last_name="Candidate",
+            date_of_birth=date(2003, 3, 3),
+            gender="FEMALE",
+            phone="9333333333",
+            address_line1="3 Road",
+            city="Kochi",
+            state="Kerala",
+            pincode="682002",
+            guardian_name="Guardian",
+            guardian_phone="9333333334",
+            guardian_relation="Mother",
+        )
+        enq_kc = Admission.objects.create(
+            student=enq_kc_student,
+            centre=self.centre_kochi,
+            course=self.course,
+            academic_year=self.year,
+            batch=self.batch_kochi,
+            status=Admission.Status.ENQUIRED,
+        )
+        enq_cl_student = Student.objects.create(
+            first_name="CalicutEnq",
+            last_name="Outsider",
+            date_of_birth=date(2003, 4, 4),
+            gender="MALE",
+            phone="9444444444",
+            address_line1="4 Road",
+            city="Calicut",
+            state="Kerala",
+            pincode="673002",
+            guardian_name="Guardian",
+            guardian_phone="9444444445",
+            guardian_relation="Father",
+        )
+        Admission.objects.create(
+            student=enq_cl_student,
+            centre=self.centre_calicut,
+            course=self.course,
+            academic_year=self.year,
+            batch=self.batch_calicut,
+            status=Admission.Status.ENQUIRED,
+        )
+
+        summary_kc = dashboard_summary(self.accounts_kochi)
+        self.assertEqual([a.pk for a in summary_kc["enquired_students"]], [enq_kc.pk])
+
+        # ADMISSIONS gets 403 on HTML & CSV reminders; dashboard shows Enquired (with Enroll)
+        # and hides Due Dates tab
+        self.client.force_login(self.admissions_kochi)
+        self.assertEqual(self.client.get(reverse("reports:due_reminders")).status_code, 403)
+        self.assertEqual(self.client.get(reverse("reports:due_reminders_csv")).status_code, 403)
+        dash_adm = self.client.get(reverse("dashboard"))
+        self.assertEqual(dash_adm.status_code, 200)
+        self.assertContains(dash_adm, "KochiEnq Candidate")
+        self.assertNotContains(dash_adm, "CalicutEnq Outsider")
+        self.assertContains(dash_adm, reverse("admissions:enroll", args=[enq_kc.pk]))
+        self.assertNotContains(dash_adm, "activeTab = 'due_dates'")
+
+        # ACCOUNTS gets scoped HTML & CSV (with formula neutralization)
+        self.client.force_login(self.accounts_kochi)
+        html_resp = self.client.get(
+            reverse("reports:due_reminders"),
+            {"as_of": "2026-06-15", "window": "7"},
+        )
+        self.assertEqual(html_resp.status_code, 200)
+        self.assertContains(html_resp, "Due-Date Reminders")
+        self.assertContains(html_resp, "Due Today")
+        self.assertContains(html_resp, "=Meera Nair")
+        self.assertNotContains(html_resp, "Arjun Das")
+
+        csv_resp = self.client.get(
+            reverse("reports:due_reminders_csv"),
+            {"as_of": "2026-06-15", "window": "7"},
+        )
+        self.assertEqual(csv_resp.status_code, 200)
+        body = csv_resp.content.decode("utf-8")
+        self.assertIn("'=Meera Nair", body)
+        self.assertNotIn("Arjun Das", body)
+
+        dash_acc = self.client.get(reverse("dashboard"))
+        self.assertEqual(dash_acc.status_code, 200)
+        self.assertContains(dash_acc, "activeTab = 'due_dates'")
+        self.assertContains(dash_acc, "Due Dates")
+        self.assertContains(dash_acc, "Enquired")
+        self.assertContains(dash_acc, "KochiEnq Candidate")
+        self.assertNotContains(dash_acc, "CalicutEnq Outsider")
+        self.assertNotContains(dash_acc, reverse("admissions:enroll", args=[enq_kc.pk]))

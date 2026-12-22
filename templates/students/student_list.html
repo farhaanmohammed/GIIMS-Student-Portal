@@ -1,48 +1,72 @@
 {% extends "base.html" %}
-{% block title %}Students - GIIMS Student Portal{% endblock %}
+{% block title %}Students | GIIMS Portal{% endblock %}
 {% block content %}
-<div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
-  <div class="flex items-center justify-between mb-6">
-    <h1 class="text-2xl font-semibold text-gray-900">Students</h1>
+<div class="mx-auto max-w-7xl space-y-5">
+  {% include "components/_admissions_tabs.html" %}
+
+  <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
+    <div>
+      <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Students</h1>
+      <p class="mt-0.5 text-sm text-slate-500">Durable student identity records across your accessible centres.</p>
+    </div>
   </div>
-  <form method="get" class="mb-4 flex gap-2">
-    <input type="text" name="q" value="{{ request.GET.q }}" placeholder="Search by name, ID, phone..." class="px-3 py-2 border rounded-md">
-    <select name="enrolled" class="px-3 py-2 border rounded-md">
-      <option value="">All</option>
-      <option value="1" {% if request.GET.enrolled == "1" %}selected{% endif %}>Enrolled</option>
-      <option value="0" {% if request.GET.enrolled == "0" %}selected{% endif %}>Not Enrolled</option>
-    </select>
-    <button type="submit" class="px-4 py-2 bg-gray-100 rounded-md">Filter</button>
+
+  <form method="get" class="ui-card p-4">
+    <div class="flex flex-col gap-3 sm:flex-row sm:items-end">
+      <div class="flex-1">
+        <label for="student-q" class="block text-xs font-medium text-slate-600">Search</label>
+        <input id="student-q" type="search" name="q" value="{{ request.GET.q }}" placeholder="Name, student ID, or phone" class="ui-input mt-1">
+      </div>
+      <div class="sm:w-48">
+        <label for="student-enrolled" class="block text-xs font-medium text-slate-600">Status</label>
+        <select id="student-enrolled" name="enrolled" class="ui-input mt-1">
+          <option value="">All students</option>
+          <option value="1" {% if request.GET.enrolled == "1" %}selected{% endif %}>Enrolled</option>
+          <option value="0" {% if request.GET.enrolled == "0" %}selected{% endif %}>Not enrolled</option>
+        </select>
+      </div>
+      <div class="flex items-center gap-2">
+        <button type="submit" class="ui-btn-secondary">Filter</button>
+        {% if request.GET.q or request.GET.enrolled %}
+          <a href="{% url 'students:student_list' %}" class="text-sm font-medium text-indigo-600 hover:text-indigo-500">Clear</a>
+        {% endif %}
+      </div>
+    </div>
   </form>
-  <div class="bg-white shadow rounded-lg overflow-hidden">
-    <table class="min-w-full divide-y divide-gray-200">
-      <thead class="bg-gray-50">
-        <tr>
-          <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Student ID</th>
-          <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Name</th>
-          <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Phone</th>
-          <th class="px-6 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Guardian</th>
-          <th class="px-6 py-3"></th>
-        </tr>
-      </thead>
-      <tbody class="bg-white divide-y divide-gray-200">
-        {% for student in students %}
-        <tr>
-          <td class="px-6 py-4 whitespace-nowrap text-sm font-medium text-gray-900">{{ student.student_id|default:"-" }}</td>
-          <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-900">{{ student.get_full_name }}</td>
-          <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">{{ student.phone }}</td>
-          <td class="px-6 py-4 whitespace-nowrap text-sm text-gray-500">{{ student.guardian_name }} ({{ student.guardian_phone }})</td>
-          <td class="px-6 py-4 whitespace-nowrap text-right text-sm font-medium">
-            <a href="{% url 'students:student_detail' student.pk %}" class="text-indigo-600 hover:text-indigo-900">View</a>
-          </td>
-        </tr>
-        {% empty %}
-        <tr>
-          <td colspan="5" class="px-6 py-4 text-center text-sm text-gray-500">No students found.</td>
-        </tr>
-        {% endfor %}
-      </tbody>
-    </table>
+
+  <div class="ui-card overflow-hidden">
+    <div class="overflow-x-auto">
+      <table class="min-w-full divide-y divide-slate-200 text-sm">
+        <thead>
+          <tr>
+            <th scope="col" class="ui-th">Student ID</th>
+            <th scope="col" class="ui-th">Name</th>
+            <th scope="col" class="ui-th">Phone</th>
+            <th scope="col" class="ui-th">Guardian</th>
+            <th scope="col" class="ui-th text-right">Action</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100 bg-white">
+          {% for student in students %}
+            <tr class="hover:bg-slate-50/60 transition-colors">
+              <td class="ui-td whitespace-nowrap font-mono text-xs text-slate-700">{{ student.student_id|default:"—" }}</td>
+              <td class="ui-td whitespace-nowrap font-medium text-slate-900">
+                <a href="{% url 'students:student_detail' student.pk %}" class="hover:text-indigo-600">{{ student.get_full_name }}</a>
+              </td>
+              <td class="ui-td whitespace-nowrap text-slate-600">{{ student.phone }}</td>
+              <td class="ui-td whitespace-nowrap text-slate-600">{{ student.guardian_name }} ({{ student.guardian_phone }})</td>
+              <td class="ui-td whitespace-nowrap text-right">
+                <a href="{% url 'students:student_detail' student.pk %}" class="text-sm font-medium text-indigo-600 hover:text-indigo-500">View</a>
+              </td>
+            </tr>
+          {% empty %}
+            <tr>
+              <td colspan="5" class="px-6 py-12 text-center text-sm text-slate-500">No students found.</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
   </div>
 </div>
 {% endblock %}

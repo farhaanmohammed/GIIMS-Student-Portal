@@ -14,10 +14,7 @@ from apps.fees.selectors import (
 )
 from apps.fees.services import (
     apply_due_date_revision,
-    approve_fee_plan,
-    create_fee_plan_version,
     request_due_date_change,
-    update_draft_fee_plan,
 )
 from apps.fees.tests.factories import (
     COURSE_DUE_DATES,
@@ -78,20 +75,30 @@ class PlanLookupTests(FeeTestBase):
         self.assertEqual(current_fee_plan(plan.admission), plan)
 
     def test_current_plan_is_none_without_an_approved_version(self):
-        plan = self.make_draft_plan()
+        plan = self.make_plan_row(status=FeePlan.Status.DRAFT)
 
         self.assertIsNone(current_fee_plan(plan.admission))
 
     def test_plan_history_is_ordered_by_version(self):
         first = self.make_approved_plan()
-        second = create_fee_plan_version(first, self.admin)
+        second = self.make_plan_row(
+            admission=first.admission,
+            version=2,
+            status=FeePlan.Status.DRAFT,
+            supersedes=first,
+        )
 
         self.assertEqual(list(plan_history(first.admission)), [first, second])
 
     def test_superseded_version_is_not_current(self):
         first = self.make_approved_plan()
-        second = create_fee_plan_version(first, self.admin)
-        approve_fee_plan(second, self.admin)
+        FeePlan.objects.filter(pk=first.pk).update(status=FeePlan.Status.SUPERSEDED)
+        second = self.make_plan_row(
+            admission=first.admission,
+            version=2,
+            status=FeePlan.Status.APPROVED,
+            supersedes=first,
+        )
 
         self.assertEqual(current_fee_plan(first.admission), second)
         first.refresh_from_db()
@@ -195,56 +202,67 @@ class AdmissionSummaryTests(FeeTestBase):
 
     def test_summary_uses_only_the_approved_plan(self):
         first = self.plan
-        second = create_fee_plan_version(first, self.admin)
-        components = [
-            {
-                "sequence": 1,
-                "category": FeeInstallment.Category.APPLICATION,
-                "description": "Application Fee",
-                "amount": Decimal("1000.00"),
-            },
-            {
-                "sequence": 2,
-                "category": FeeInstallment.Category.ADMISSION,
-                "description": "Admission Fee",
-                "amount": Decimal("10000.00"),
-            },
-            {
-                "sequence": 3,
-                "category": FeeInstallment.Category.COURSE,
-                "description": "Course 1",
-                "amount": Decimal("27000.00"),
-                "original_due_date": COURSE_DUE_DATES[0],
-            },
-            {
-                "sequence": 4,
-                "category": FeeInstallment.Category.COURSE,
-                "description": "Course 2",
-                "amount": Decimal("27000.00"),
-                "original_due_date": COURSE_DUE_DATES[1],
-            },
-            {
-                "sequence": 5,
-                "category": FeeInstallment.Category.COURSE,
-                "description": "Course 3",
-                "amount": Decimal("27000.00"),
-                "original_due_date": COURSE_DUE_DATES[2],
-            },
-            {
-                "sequence": 6,
-                "category": FeeInstallment.Category.COURSE,
-                "description": "Course 4",
-                "amount": Decimal("26000.00"),
-                "original_due_date": COURSE_DUE_DATES[3],
-            },
-        ]
-        update_draft_fee_plan(
-            second,
+        FeePlan.objects.filter(pk=first.pk).update(status=FeePlan.Status.SUPERSEDED)
+        second = self.make_plan_row(
+            admission=first.admission,
+            version=2,
+            status=FeePlan.Status.APPROVED,
+            supersedes=first,
             course_fee=Decimal("100000.00"),
-            components=components,
-            actor=self.admin,
+            gst_rate=Decimal("18.00"),
+            gst_amount=Decimal("18000.00"),
+            total_payable=Decimal("118000.00"),
         )
-        approve_fee_plan(second, self.admin)
+        FeeInstallment.objects.bulk_create(
+            [
+                FeeInstallment(
+                    fee_plan=second,
+                    sequence=1,
+                    category=FeeInstallment.Category.APPLICATION,
+                    description="Application Fee",
+                    amount=Decimal("1000.00"),
+                ),
+                FeeInstallment(
+                    fee_plan=second,
+                    sequence=2,
+                    category=FeeInstallment.Category.ADMISSION,
+                    description="Admission Fee",
+                    amount=Decimal("10000.00"),
+                ),
+                FeeInstallment(
+                    fee_plan=second,
+                    sequence=3,
+                    category=FeeInstallment.Category.COURSE,
+                    description="Course 1",
+                    amount=Decimal("27000.00"),
+                    original_due_date=COURSE_DUE_DATES[0],
+                ),
+                FeeInstallment(
+                    fee_plan=second,
+                    sequence=4,
+                    category=FeeInstallment.Category.COURSE,
+                    description="Course 2",
+                    amount=Decimal("27000.00"),
+                    original_due_date=COURSE_DUE_DATES[1],
+                ),
+                FeeInstallment(
+                    fee_plan=second,
+                    sequence=5,
+                    category=FeeInstallment.Category.COURSE,
+                    description="Course 3",
+                    amount=Decimal("27000.00"),
+                    original_due_date=COURSE_DUE_DATES[2],
+                ),
+                FeeInstallment(
+                    fee_plan=second,
+                    sequence=6,
+                    category=FeeInstallment.Category.COURSE,
+                    description="Course 4",
+                    amount=Decimal("26000.00"),
+                    original_due_date=COURSE_DUE_DATES[3],
+                ),
+            ]
+        )
 
         summary = self.summary(date(2026, 1, 1))
 

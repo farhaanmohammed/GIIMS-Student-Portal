@@ -536,9 +536,9 @@ class DueDateChangeRequest(models.Model):
     """
     Workflow row for a requested due-date change.
 
-    ``ADMISSIONS`` staff may create a ``PENDING`` request only.
-    ``ADMIN``, ``MANAGEMENT``, and ``ACCOUNTS`` approve or reject it; approval
-    creates an ``InstallmentDueDateRevision`` in the same transaction.
+    ``ADMISSIONS`` and ``ACCOUNTS`` staff may create a ``PENDING`` request only.
+    ``ADMIN`` and ``MANAGEMENT`` approve or reject it; approval creates an
+    ``InstallmentDueDateRevision`` in the same transaction.
     """
 
     class Status(models.TextChoices):

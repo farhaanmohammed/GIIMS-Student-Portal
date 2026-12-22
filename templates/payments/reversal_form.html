@@ -18,15 +18,7 @@
     </p>
   </div>
 
-  {% if messages %}
-    <div class="mb-4 space-y-2">
-      {% for message in messages %}
-        <div class="rounded-md px-4 py-3 text-sm {% if message.tags == 'error' %}bg-red-50 text-red-800 border border-red-200{% else %}bg-green-50 text-green-800 border border-green-200{% endif %}">{{ message }}</div>
-      {% endfor %}
-    </div>
-  {% endif %}
-
-  <div class="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800 mb-6" role="alert">
+  <div class="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800 mb-6" role="alert">
     Reversal is a correction workflow, not a deletion. The payment, receipt number, allocations, and credit history are preserved. An ADMIN or MANAGEMENT user must approve the request before compensating entries are posted.
   </div>
 

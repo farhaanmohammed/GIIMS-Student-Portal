@@ -3,6 +3,7 @@ from urllib.parse import urlencode
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.core.exceptions import PermissionDenied
 from django.db.models import Q, QuerySet
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -13,13 +14,11 @@ from django.views import View
 from django.views.decorators.http import require_POST
 from django.views.generic import DetailView, ListView
 
-from apps.admissions.models import Admission
 from apps.core.permissions import role_required
 from apps.fees.forms import (
     CourseInstallmentFormSet,
     DueDateChangeForm,
     DueDateDecisionForm,
-    FeePlanForm,
     FeeStructureCourseAssignForm,
     FeeStructureForm,
     default_installment_initial,
@@ -37,28 +36,20 @@ from apps.fees.selectors import (
     effective_due_date,
     installment_outstanding,
     pending_due_date_requests,
-    plan_history,
 )
 from apps.fees.services import (
     apply_due_date_revision,
-    approve_fee_plan,
     assign_fee_structure_to_course,
-    cancel_draft_fee_plan,
-    create_draft_fee_plan,
-    create_fee_plan_version,
     create_fee_structure,
     decide_due_date_change,
     request_due_date_change,
     toggle_fee_structure_active,
-    update_draft_fee_plan,
     update_fee_structure,
 )
 
 PAGE_SIZE = 25
 STRUCTURE_MANAGER_ROLES = ("ADMIN", "MANAGEMENT")
-PLAN_EDITOR_ROLES = ("ADMIN", "MANAGEMENT", "ACCOUNTS")
-PLAN_APPROVER_ROLES = ("ADMIN", "MANAGEMENT")
-DUE_DATE_APPLIER_ROLES = ("ADMIN", "MANAGEMENT", "ACCOUNTS")
+DUE_DATE_APPLIER_ROLES = ("ADMIN", "MANAGEMENT")
 
 
 def _fee_plans_for_user(user) -> QuerySet[FeePlan]:
@@ -92,32 +83,34 @@ def _installments_for_user(user) -> QuerySet[FeeInstallment]:
     )
 
 
-def _can_edit_plans(user) -> bool:
-    """Presentation helper only; services enforce writes."""
-    return bool(
-        user.is_authenticated
-        and (user.is_superuser or getattr(user, "role", None) in PLAN_EDITOR_ROLES)
-    )
-
-
-def _can_approve_plans(user) -> bool:
-    """Presentation helper only; services enforce writes."""
-    return bool(
-        user.is_authenticated
-        and (user.is_superuser or getattr(user, "role", None) in PLAN_APPROVER_ROLES)
-    )
-
-
 def _can_apply_due_date(user) -> bool:
     """Presentation helper only; services enforce writes."""
-    return bool(
-        user.is_authenticated
-        and (user.is_superuser or getattr(user, "role", None) in DUE_DATE_APPLIER_ROLES)
-    )
+    return bool(user.is_authenticated and getattr(user, "has_due_date_approval_access", False))
 
 
 def _urlencode_filters(filters: dict[str, str]) -> str:
     return urlencode({key: value for key, value in filters.items() if value})
+
+
+class DueDateRequestListAccessMixin:
+    """Allow approvers and ACCOUNTS staff to view the due-date request queue."""
+
+    def dispatch(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
+        if not (
+            request.user.is_authenticated
+            and getattr(request.user, "can_view_due_date_requests", False)
+        ):
+            raise PermissionDenied("You do not have permission to view due-date requests.")
+        return super().dispatch(request, *args, **kwargs)
+
+
+class DueDateApprovalRequiredMixin:
+    """Capability gate for due-date approval views (role or per-user flag)."""
+
+    def dispatch(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
+        if not _can_apply_due_date(request.user):
+            raise PermissionDenied("You do not have permission to approve due-date changes.")
+        return super().dispatch(request, *args, **kwargs)
 
 
 class RoleRequiredViewMixin:
@@ -148,10 +141,12 @@ class FeePlanListView(LoginRequiredMixin, ListView):
         if cached is not None:
             return cached
         status = self.request.GET.get("status", "")
+        source = self.request.GET.get("source", "")
         course = self.request.GET.get("course", "")
         filters = {
             "q": (self.request.GET.get("q") or "").strip()[:100],
             "status": status if status in dict(FeePlan.Status.choices) else "",
+            "source": source if source in {"course", "custom"} else "",
             "course": course if course.isdigit() else "",
         }
         self._filters = filters
@@ -169,6 +164,10 @@ class FeePlanListView(LoginRequiredMixin, ListView):
             )
         if filters["status"]:
             queryset = queryset.filter(status=filters["status"])
+        if filters["source"] == "course":
+            queryset = queryset.filter(source_structure__isnull=False)
+        elif filters["source"] == "custom":
+            queryset = queryset.filter(source_structure__isnull=True)
         if filters["course"]:
             queryset = queryset.filter(admission__course_id=int(filters["course"]))
         return queryset.order_by("-created_at", "-pk")
@@ -177,10 +176,11 @@ class FeePlanListView(LoginRequiredMixin, ListView):
         context = super().get_context_data(**kwargs)
         context["filters"] = self.get_filters()
         context["querystring"] = _urlencode_filters(context["filters"])
-        context["can_edit_plans"] = _can_edit_plans(self.request.user)
-        context["can_approve_plans"] = _can_approve_plans(self.request.user)
-        context["can_manage_plans"] = _can_edit_plans(self.request.user)
         context["status_options"] = FeePlan.Status.choices
+        context["source_options"] = (
+            ("course", "Course default"),
+            ("custom", "Custom student plan"),
+        )
         page_obj = context.get("page_obj")
         if page_obj is not None:
             context["total_count"] = page_obj.paginator.count
@@ -234,7 +234,6 @@ class FeePlanDetailView(LoginRequiredMixin, DetailView):
             {
                 "installment_rows": installment_rows,
                 "summary": admission_fee_summary(plan.admission, today),
-                "history": plan_history(plan.admission),
                 "due_date_history": InstallmentDueDateRevision.objects.filter(
                     installment__fee_plan=plan
                 )
@@ -243,123 +242,11 @@ class FeePlanDetailView(LoginRequiredMixin, DetailView):
                 "request_history": DueDateChangeRequest.objects.filter(installment__fee_plan=plan)
                 .select_related("installment", "requested_by", "decided_by")
                 .order_by("-requested_at"),
-                "can_edit_plans": _can_edit_plans(self.request.user),
-                "can_approve_plans": _can_approve_plans(self.request.user),
                 "can_apply_due_date": _can_apply_due_date(self.request.user),
                 "today": today,
             }
         )
         return context
-
-
-class FeePlanCreateView(LoginRequiredMixin, RoleRequiredViewMixin, View):
-    template_name = "fees/fee_plan_form.html"
-    allowed_roles = PLAN_EDITOR_ROLES
-
-    def _get_admission(self, request: HttpRequest):
-        admission_id = request.GET.get("admission") or request.POST.get("admission")
-        if not admission_id or not str(admission_id).isdigit():
-            return None
-        return get_object_or_404(
-            Admission.objects.select_related("student", "centre", "course", "batch"),
-            pk=int(admission_id),
-            centre__in=request.user.get_accessible_centres(),
-        )
-
-    def _render(self, request, admission, form):
-        return render(
-            request,
-            self.template_name,
-            {"admission": admission, "form": form, "is_create": True},
-        )
-
-    def get(self, request: HttpRequest) -> HttpResponse:
-        admission = self._get_admission(request)
-        if admission is None:
-            messages.error(request, "Select an admission before creating a fee plan.")
-            return redirect("fees:fee_plan_list")
-        if admission.status != Admission.Status.ENROLLED:
-            messages.error(request, "A fee plan can only be created for an enrolled admission.")
-            return redirect("admissions:admission_detail", pk=admission.pk)
-        return self._render(request, admission, FeePlanForm())
-
-    def post(self, request: HttpRequest) -> HttpResponse:
-        admission = self._get_admission(request)
-        if admission is None:
-            messages.error(request, "Select an admission before creating a fee plan.")
-            return redirect("fees:fee_plan_list")
-        form = FeePlanForm(request.POST)
-        if not form.is_valid():
-            return self._render(request, admission, form)
-
-        try:
-            plan = create_draft_fee_plan(
-                admission,
-                course_fee=form.cleaned_data["course_fee"],
-                gst_rate=form.cleaned_data["gst_rate"],
-                components=form.components(),
-                actor=request.user,
-                notes=form.cleaned_data["notes"],
-            )
-        except ValueError as exc:
-            form.add_error(None, str(exc))
-            return self._render(request, admission, form)
-
-        messages.success(request, f"Draft fee plan v{plan.version} created.")
-        return redirect("fees:fee_plan_detail", pk=plan.pk)
-
-
-class FeePlanUpdateView(LoginRequiredMixin, RoleRequiredViewMixin, View):
-    template_name = "fees/fee_plan_form.html"
-    allowed_roles = PLAN_EDITOR_ROLES
-
-    def _get_plan(self, request: HttpRequest, pk: int) -> FeePlan:
-        return get_object_or_404(_fee_plans_for_user(request.user), pk=pk)
-
-    def _render(self, request, plan, form):
-        return render(
-            request,
-            self.template_name,
-            {
-                "admission": plan.admission,
-                "fee_plan": plan,
-                "form": form,
-                "is_create": False,
-            },
-        )
-
-    def get(self, request: HttpRequest, pk: int) -> HttpResponse:
-        plan = self._get_plan(request, pk)
-        if plan.status != FeePlan.Status.DRAFT:
-            messages.error(request, "Only draft fee plans can be edited.")
-            return redirect("fees:fee_plan_detail", pk=plan.pk)
-        return self._render(request, plan, FeePlanForm(plan=plan))
-
-    def post(self, request: HttpRequest, pk: int) -> HttpResponse:
-        plan = self._get_plan(request, pk)
-        if plan.status != FeePlan.Status.DRAFT:
-            messages.error(request, "Only draft fee plans can be edited.")
-            return redirect("fees:fee_plan_detail", pk=plan.pk)
-
-        form = FeePlanForm(request.POST, plan=plan)
-        if not form.is_valid():
-            return self._render(request, plan, form)
-
-        try:
-            plan = update_draft_fee_plan(
-                plan,
-                course_fee=form.cleaned_data["course_fee"],
-                gst_rate=form.cleaned_data["gst_rate"],
-                components=form.components(),
-                notes=form.cleaned_data["notes"],
-                actor=request.user,
-            )
-        except ValueError as exc:
-            form.add_error(None, str(exc))
-            return self._render(request, plan, form)
-
-        messages.success(request, f"Draft fee plan v{plan.version} updated.")
-        return redirect("fees:fee_plan_detail", pk=plan.pk)
 
 
 class PostOnlyMixin:
@@ -368,53 +255,6 @@ class PostOnlyMixin:
     @method_decorator(require_POST)
     def dispatch(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
         return super().dispatch(request, *args, **kwargs)
-
-
-class FeePlanApproveView(LoginRequiredMixin, RoleRequiredViewMixin, PostOnlyMixin, View):
-    allowed_roles = PLAN_APPROVER_ROLES
-
-    def post(self, request: HttpRequest, pk: int) -> HttpResponse:
-        plan = get_object_or_404(_fee_plans_for_user(request.user), pk=pk)
-        try:
-            approve_fee_plan(plan, request.user)
-        except ValueError as exc:
-            messages.error(request, str(exc))
-        else:
-            messages.success(request, f"Fee plan v{plan.version} approved.")
-        return redirect("fees:fee_plan_detail", pk=plan.pk)
-
-
-class FeePlanVersionView(LoginRequiredMixin, RoleRequiredViewMixin, PostOnlyMixin, View):
-    allowed_roles = PLAN_EDITOR_ROLES
-
-    def post(self, request: HttpRequest, pk: int) -> HttpResponse:
-        plan = get_object_or_404(_fee_plans_for_user(request.user), pk=pk)
-        try:
-            new_plan = create_fee_plan_version(plan, request.user)
-        except ValueError as exc:
-            messages.error(request, str(exc))
-            return redirect("fees:fee_plan_detail", pk=plan.pk)
-
-        messages.success(
-            request,
-            f"Draft version {new_plan.version} created. The approved version is unchanged "
-            "until the draft is approved.",
-        )
-        return redirect("fees:fee_plan_detail", pk=new_plan.pk)
-
-
-class FeePlanCancelView(LoginRequiredMixin, RoleRequiredViewMixin, PostOnlyMixin, View):
-    allowed_roles = PLAN_APPROVER_ROLES
-
-    def post(self, request: HttpRequest, pk: int) -> HttpResponse:
-        plan = get_object_or_404(_fee_plans_for_user(request.user), pk=pk)
-        try:
-            cancel_draft_fee_plan(plan, request.user, request.POST.get("reason", ""))
-        except ValueError as exc:
-            messages.error(request, str(exc))
-        else:
-            messages.success(request, f"Draft fee plan v{plan.version} cancelled.")
-        return redirect("fees:fee_plan_detail", pk=plan.pk)
 
 
 class InstallmentDueDateView(LoginRequiredMixin, View):
@@ -493,19 +333,23 @@ class InstallmentDueDateView(LoginRequiredMixin, View):
         return redirect("fees:fee_plan_detail", pk=installment.fee_plan_id)
 
 
-class DueDateRequestListView(LoginRequiredMixin, RoleRequiredViewMixin, ListView):
+class DueDateRequestListView(LoginRequiredMixin, DueDateRequestListAccessMixin, ListView):
     template_name = "fees/due_date_request_list.html"
     context_object_name = "due_date_requests"
     paginate_by = PAGE_SIZE
-    allowed_roles = DUE_DATE_APPLIER_ROLES
 
     def get_queryset(self):
         return pending_due_date_requests(self.request.user)
 
+    def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
+        context = super().get_context_data(**kwargs)
+        context["can_decide"] = _can_apply_due_date(self.request.user)
+        return context
 
-class DueDateRequestDecideView(LoginRequiredMixin, RoleRequiredViewMixin, PostOnlyMixin, View):
-    allowed_roles = DUE_DATE_APPLIER_ROLES
 
+class DueDateRequestDecideView(
+    LoginRequiredMixin, DueDateApprovalRequiredMixin, PostOnlyMixin, View
+):
     def _get_request(self, user, pk: int) -> DueDateChangeRequest:
         return get_object_or_404(
             DueDateChangeRequest.objects.filter(

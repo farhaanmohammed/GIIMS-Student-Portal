@@ -15,7 +15,15 @@ class UserAdmin(BaseUserAdmin):
         "is_active",
         "is_staff",
     )
-    list_filter = ("role", "can_access_all_centres", "is_active", "is_staff")
+    list_filter = (
+        "role",
+        "can_access_all_centres",
+        "can_approve_due_dates",
+        "can_approve_refunds",
+        "can_approve_reversals",
+        "is_active",
+        "is_staff",
+    )
     search_fields = ("username", "first_name", "last_name", "email", "phone")
     filter_horizontal = ("centres", "groups", "user_permissions")
 
@@ -29,6 +37,9 @@ class UserAdmin(BaseUserAdmin):
                     "role",
                     "primary_centre",
                     "can_access_all_centres",
+                    "can_approve_due_dates",
+                    "can_approve_refunds",
+                    "can_approve_reversals",
                     "centres",
                 )
             },

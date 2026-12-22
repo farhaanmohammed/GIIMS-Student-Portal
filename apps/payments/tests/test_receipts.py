@@ -1,7 +1,7 @@
 """Receipt numbering: format, scoping, financial-year boundaries, concurrency."""
 
 import threading
-from datetime import date
+from datetime import date, datetime
 from decimal import Decimal
 
 from django.db import IntegrityError, connection, transaction
@@ -11,7 +11,7 @@ from django.utils import timezone
 from apps.academics.models import AcademicYear, Batch, Course
 from apps.admissions.models import Admission
 from apps.centres.models import Centre
-from apps.fees.services import approve_fee_plan, create_draft_fee_plan
+from apps.fees.services import create_custom_fee_plan_for_admission
 from apps.fees.tests.factories import (
     COURSE_FEE,
     GST_RATE,
@@ -38,11 +38,16 @@ class ReceiptNumberingTests(PaymentTestBase):
         super().setUp()
         self.plan = self.make_approved_plan()
         self.admission = self.plan.admission
+        # Backdate admission creation so historical FY boundary tests pass cleanly.
+        Admission.objects.filter(pk=self.admission.pk).update(
+            enquired_at=timezone.make_aware(datetime(2026, 1, 1, 10, 0))
+        )
+        self.admission.refresh_from_db()
 
     def record(self, *, amount=Decimal("1000.00"), paid_on=date(2026, 7, 15), **kwargs):
         kwargs.setdefault("admission", self.admission)
         kwargs.setdefault("collection_centre", self.centre)
-        kwargs.setdefault("actor", self.accounts)
+        kwargs.setdefault("actor", self.admin)
         return self.make_payment(amount=amount, paid_on=paid_on, **kwargs)
 
     def test_receipt_number_format(self):
@@ -53,7 +58,7 @@ class ReceiptNumberingTests(PaymentTestBase):
         self.assertEqual(receipt.centre, self.centre)
         self.assertEqual(receipt.financial_year, "FY26-27")
         self.assertEqual(receipt.sequence, 1)
-        self.assertEqual(receipt.issued_by, self.accounts)
+        self.assertEqual(receipt.issued_by, self.admin)
         self.assertEqual(receipt.status, Receipt.Status.ACTIVE)
 
     def test_sequence_is_padded_to_six_digits(self):
@@ -80,7 +85,7 @@ class ReceiptNumberingTests(PaymentTestBase):
         self.assertEqual(counter.last_sequence, 3)
 
     def test_sequence_is_monotonic_even_when_payment_dates_are_out_of_order(self):
-        later = self.record(paid_on=date(2027, 1, 10))
+        later = self.record(paid_on=date(2026, 10, 10))
         earlier = self.record(paid_on=date(2026, 5, 1))
 
         self.assertEqual(later.receipt.sequence, 1)
@@ -88,12 +93,17 @@ class ReceiptNumberingTests(PaymentTestBase):
 
     def test_centre_sequences_are_independent(self):
         other_admission = self.make_admission(centre=self.other_centre)
+        Admission.objects.filter(pk=other_admission.pk).update(
+            enquired_at=timezone.make_aware(datetime(2026, 1, 1, 10, 0))
+        )
+        other_admission.refresh_from_db()
         self.make_approved_plan(admission=other_admission)
 
         tvm_payment = self.record()
         koc_payment = self.make_payment(
             admission=other_admission,
             amount=Decimal("1000.00"),
+            paid_on=date(2026, 7, 15),
             collection_centre=self.other_centre,
             actor=self.admin,
         )
@@ -108,6 +118,7 @@ class ReceiptNumberingTests(PaymentTestBase):
         payment = self.make_payment(
             admission=self.admission,
             amount=Decimal("1000.00"),
+            paid_on=timezone.localdate(),
             collection_centre=self.other_centre,
         )
 
@@ -231,14 +242,13 @@ class ReceiptConcurrencyTests(TransactionTestCase):
                 academic_year=self.academic_year,
                 status=Admission.Status.ENROLLED,
             )
-            draft = create_draft_fee_plan(
+            create_custom_fee_plan_for_admission(
                 admission,
                 course_fee=COURSE_FEE,
                 gst_rate=GST_RATE,
                 components=default_components(),
-                actor=self.accounts,
+                actor=self.admin,
             )
-            approve_fee_plan(draft, self.admin)
             self.admissions.append(admission)
 
     def test_two_concurrent_collections_receive_distinct_numbers(self):

@@ -1,14 +1,12 @@
 {% extends "base.html" %}
-{% block title %}Student Fee Ledgers - GIIMS Student Portal{% endblock %}
+{% block title %}Student Fee Ledgers | GIIMS Portal{% endblock %}
 {% block content %}
-<div class="max-w-6xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
-  <div class="mb-6 flex flex-wrap items-center justify-between gap-4">
+<div class="mx-auto max-w-7xl space-y-5">
+  {% include "components/_reports_tabs.html" %}
+  <div class="flex flex-wrap items-center justify-between gap-4">
     <div>
-      <p class="text-sm text-gray-500">
-        <a href="{% url 'reports:report_hub' %}" class="text-indigo-600 hover:text-indigo-900">Reports</a> / Student Fee Ledgers
-      </p>
-      <h1 class="mt-1 text-2xl font-semibold text-gray-900">Student Fee Ledgers</h1>
-      <p class="mt-1 text-sm text-gray-500">Select an admission to view its complete fee ledger, installment schedule, and payment statement.</p>
+      <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Student Fee Ledgers</h1>
+      <p class="mt-0.5 text-sm text-slate-500">Select an admission to view its complete fee ledger, installment schedule, and payment statement.</p>
     </div>
   </div>
 

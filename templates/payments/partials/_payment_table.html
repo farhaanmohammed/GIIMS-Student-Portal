@@ -1,60 +1,58 @@
-{% if total_count %}
-  <p class="mb-2 text-sm text-gray-500">{{ total_count }} payment{{ total_count|pluralize }}</p>
-{% endif %}
-<div class="bg-white shadow rounded-lg overflow-hidden">
+<div class="ui-card overflow-hidden">
+  {% if total_count %}
+    <div class="border-b border-slate-100 px-5 py-3">
+      <p class="text-xs text-slate-500"><strong class="font-semibold text-slate-700">{{ total_count }}</strong> payment{{ total_count|pluralize }}</p>
+    </div>
+  {% endif %}
   <div class="overflow-x-auto">
-    <table class="min-w-full divide-y divide-gray-200">
-      <thead class="bg-gray-50">
+    <table class="min-w-full divide-y divide-slate-200 text-sm">
+      <thead>
         <tr>
-          <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Receipt</th>
-          <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Student</th>
-          <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Collection centre</th>
-          <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Paid on</th>
-          <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Mode</th>
-          <th scope="col" class="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Amount</th>
-          <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
-          <th scope="col" class="px-4 py-3"></th>
+          <th scope="col" class="ui-th">Receipt</th>
+          <th scope="col" class="ui-th">Student</th>
+          <th scope="col" class="ui-th">Collection centre</th>
+          <th scope="col" class="ui-th">Paid on</th>
+          <th scope="col" class="ui-th">Mode</th>
+          <th scope="col" class="ui-th text-right">Amount</th>
+          <th scope="col" class="ui-th">Status</th>
+          <th scope="col" class="ui-th text-right">Action</th>
         </tr>
       </thead>
-      <tbody class="bg-white divide-y divide-gray-200">
+      <tbody class="divide-y divide-slate-100 bg-white">
         {% for payment in payments %}
-          <tr>
-            <td class="px-4 py-4 whitespace-nowrap text-sm font-medium text-gray-900">
-              {% if payment.receipt %}
-                <a href="{% url 'payments:payment_detail' payment.pk %}" class="text-indigo-600 hover:text-indigo-900">{{ payment.receipt.number }}</a>
-              {% else %}
-                <a href="{% url 'payments:payment_detail' payment.pk %}" class="text-indigo-600 hover:text-indigo-900">Payment #{{ payment.pk }}</a>
-              {% endif %}
+          <tr class="hover:bg-slate-50/60 transition-colors">
+            <td class="ui-td whitespace-nowrap">
+              <a href="{% url 'payments:payment_detail' payment.pk %}" class="font-mono text-xs font-medium text-indigo-600 hover:text-indigo-500">
+                {% if payment.receipt %}{{ payment.receipt.number }}{% else %}Payment #{{ payment.pk }}{% endif %}
+              </a>
             </td>
-            <td class="px-4 py-4 whitespace-nowrap text-sm text-gray-900">
-              {{ payment.admission.student.get_full_name }}
-              <span class="block text-xs text-gray-500">{{ payment.admission.student.student_id|default:"No student ID" }}</span>
+            <td class="ui-td whitespace-nowrap">
+              <p class="font-medium text-slate-900">{{ payment.admission.student.get_full_name }}</p>
+              <p class="font-mono text-xs text-slate-500">{{ payment.admission.student.student_id|default:"No student ID" }}</p>
             </td>
-            <td class="px-4 py-4 whitespace-nowrap text-sm text-gray-500">
+            <td class="ui-td whitespace-nowrap text-slate-600">
               {{ payment.centre.code }}
-              <span class="block text-xs text-gray-400">Admission: {{ payment.admission.centre.code }}</span>
+              <span class="block text-xs text-slate-400">Adm: {{ payment.admission.centre.code }}</span>
             </td>
-            <td class="px-4 py-4 whitespace-nowrap text-sm text-gray-900">{{ payment.paid_on|date:"d M Y" }}</td>
-            <td class="px-4 py-4 whitespace-nowrap text-sm text-gray-500">{{ payment.get_mode_display }}</td>
-            <td class="px-4 py-4 whitespace-nowrap text-right text-sm font-medium text-gray-900">
+            <td class="ui-td whitespace-nowrap text-slate-700">{{ payment.paid_on|date:"d M Y" }}</td>
+            <td class="ui-td whitespace-nowrap text-slate-600">{{ payment.get_mode_display }}</td>
+            <td class="ui-td whitespace-nowrap text-right font-medium text-slate-900 tabular-nums">
               {{ payment.amount|floatformat:2 }} {{ payment.currency }}
             </td>
-            <td class="px-4 py-4 whitespace-nowrap">
-              <span class="px-2 py-1 text-xs rounded-full {% if payment.status == 'POSTED' %}bg-green-100 text-green-800{% else %}bg-red-100 text-red-800{% endif %}">
+            <td class="ui-td whitespace-nowrap">
+              <span class="ui-badge {% if payment.status == 'POSTED' %}bg-emerald-50 text-emerald-700 ring-emerald-600/20{% else %}bg-rose-50 text-rose-700 ring-rose-600/20{% endif %}">
+                <span class="h-1.5 w-1.5 rounded-full {% if payment.status == 'POSTED' %}bg-emerald-500{% else %}bg-rose-500{% endif %}" aria-hidden="true"></span>
                 {{ payment.get_status_display }}
               </span>
             </td>
-            <td class="px-4 py-4 whitespace-nowrap text-right text-sm font-medium">
-              <a href="{% url 'payments:payment_detail' payment.pk %}" class="text-indigo-600 hover:text-indigo-900">View</a>
+            <td class="ui-td whitespace-nowrap text-right">
+              <a href="{% url 'payments:payment_detail' payment.pk %}" class="text-sm font-medium text-indigo-600 hover:text-indigo-500">View</a>
             </td>
           </tr>
         {% empty %}
           <tr>
-            <td colspan="8" class="px-4 py-8 text-center text-sm text-gray-500">
+            <td colspan="8" class="px-6 py-12 text-center text-sm text-slate-500">
               No payments match these filters.
-              {% if can_record_payment %}
-                <span class="mt-2 block">Open an enrolled admission with an approved fee plan to record the first collection.</span>
-              {% endif %}
             </td>
           </tr>
         {% endfor %}
@@ -65,7 +63,7 @@
 
 {% if page_obj and page_obj.paginator.num_pages > 1 %}
   <nav class="mt-4 flex flex-wrap items-center justify-between gap-2" aria-label="Payment register pagination">
-    <a class="px-3 py-2 rounded-md border text-sm {% if not page_obj.has_previous %}pointer-events-none opacity-40{% endif %}"
+    <a class="ui-btn-secondary py-1.5 px-3 text-xs {% if not page_obj.has_previous %}pointer-events-none opacity-40{% endif %}"
        href="?{{ querystring }}{% if querystring %}&amp;{% endif %}page={{ page_obj.previous_page_number }}"
        {% if page_obj.has_previous %}hx-get="?{{ querystring }}{% if querystring %}&amp;{% endif %}page={{ page_obj.previous_page_number }}" hx-target="#payment-table" hx-push-url="true" hx-indicator="#payment-loading"{% endif %}>
       Previous
@@ -73,18 +71,18 @@
     <div class="flex flex-wrap items-center gap-1">
       {% for num in page_range %}
         {% if num == page_obj.paginator.ELLIPSIS %}
-          <span class="px-2 text-sm text-gray-500">&hellip;</span>
+          <span class="px-2 text-xs text-slate-400">&hellip;</span>
         {% elif num == page_obj.number %}
-          <span aria-current="page" class="px-3 py-2 rounded-md bg-indigo-600 text-sm font-medium text-white">{{ num }}</span>
+          <span aria-current="page" class="rounded-md bg-indigo-600 px-3 py-1.5 text-xs font-semibold text-white">{{ num }}</span>
         {% else %}
-          <a class="px-3 py-2 rounded-md border text-sm text-gray-700 hover:bg-gray-50"
+          <a class="ui-btn-secondary py-1.5 px-3 text-xs"
              href="?{{ querystring }}{% if querystring %}&amp;{% endif %}page={{ num }}"
              hx-get="?{{ querystring }}{% if querystring %}&amp;{% endif %}page={{ num }}" hx-target="#payment-table" hx-push-url="true" hx-indicator="#payment-loading"
              aria-label="Page {{ num }}">{{ num }}</a>
         {% endif %}
       {% endfor %}
     </div>
-    <a class="px-3 py-2 rounded-md border text-sm {% if not page_obj.has_next %}pointer-events-none opacity-40{% endif %}"
+    <a class="ui-btn-secondary py-1.5 px-3 text-xs {% if not page_obj.has_next %}pointer-events-none opacity-40{% endif %}"
        href="?{{ querystring }}{% if querystring %}&amp;{% endif %}page={{ page_obj.next_page_number }}"
        {% if page_obj.has_next %}hx-get="?{{ querystring }}{% if querystring %}&amp;{% endif %}page={{ page_obj.next_page_number }}" hx-target="#payment-table" hx-push-url="true" hx-indicator="#payment-loading"{% endif %}>
       Next

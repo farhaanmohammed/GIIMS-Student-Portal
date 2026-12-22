@@ -8,8 +8,9 @@ discount, waiver, or concession.
 
 from collections import Counter
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
+from itertools import pairwise
 
 from django.core.exceptions import PermissionDenied, ValidationError
 from django.db import transaction
@@ -31,9 +32,7 @@ from apps.fees.selectors import effective_due_date
 
 STRUCTURE_MANAGER_ROLES = frozenset({"ADMIN", "MANAGEMENT"})
 ENROLLMENT_ROLES = frozenset({"ADMIN", "MANAGEMENT", "ADMISSIONS"})
-PLAN_EDITOR_ROLES = frozenset({"ADMIN", "MANAGEMENT", "ACCOUNTS"})
-PLAN_APPROVER_ROLES = frozenset({"ADMIN", "MANAGEMENT"})
-DUE_DATE_APPLIER_ROLES = frozenset({"ADMIN", "MANAGEMENT", "ACCOUNTS"})
+DUE_DATE_APPLIER_ROLES = frozenset({"ADMIN", "MANAGEMENT"})
 MIN_REASON_LENGTH = 10
 MONEY_QUANTUM = Decimal("0.01")
 GST_RATE_QUANTUM = Decimal("0.01")
@@ -65,6 +64,16 @@ def _require_role(actor, roles: frozenset[str], action: str) -> None:
     if not _is_authenticated(actor):
         raise PermissionDenied("Authentication required.")
     if not _has_role(actor, roles):
+        raise PermissionDenied(f"You do not have permission to {action}.")
+
+
+def _require_due_date_approval(actor, action: str) -> None:
+    if not _is_authenticated(actor):
+        raise PermissionDenied("Authentication required.")
+    if not (
+        getattr(actor, "has_due_date_approval_access", False)
+        or _has_role(actor, DUE_DATE_APPLIER_ROLES)
+    ):
         raise PermissionDenied(f"You do not have permission to {action}.")
 
 
@@ -173,6 +182,18 @@ def validate_components(rows: list[FeeComponent], total_payable) -> None:
             "Component amounts must add up to the plan total of "
             f"{_money(total_payable)} (got {component_total})."
         )
+
+    course_rows = sorted(
+        (row for row in rows if row.category == FeeInstallment.Category.COURSE),
+        key=lambda row: row.sequence,
+    )
+    for prev, curr in pairwise(course_rows):
+        if (
+            prev.original_due_date is not None
+            and curr.original_due_date is not None
+            and curr.original_due_date < prev.original_due_date
+        ):
+            raise ValueError("Course installment due dates must be in chronological order.")
 
 
 def _structure_component_rows(structure: FeeStructure) -> list[FeeComponent]:
@@ -427,17 +448,51 @@ def apply_course_fee_structure_to_admission(
     return plan
 
 
-def _installment_rows(plan: FeePlan) -> list[FeeComponent]:
-    return [
-        FeeComponent(
-            sequence=installment.sequence,
-            category=installment.category,
-            description=installment.description,
-            amount=installment.amount,
-            original_due_date=installment.original_due_date,
-        )
-        for installment in plan.installments.all()
-    ]
+@transaction.atomic
+def create_custom_fee_plan_for_admission(
+    admission: Admission,
+    *,
+    course_fee,
+    gst_rate,
+    components,
+    actor,
+    notes: str = "",
+) -> FeePlan:
+    """
+    Create an immediately ``APPROVED`` custom ``FeePlan`` tailored to a single
+    student during enrollment (no ``source_structure``).
+    """
+    _require_role(actor, ENROLLMENT_ROLES, "create a custom fee plan on enrollment")
+
+    admission = Admission.objects.select_related("centre").get(pk=admission.pk)
+    _require_centre_access(actor, admission)
+    if admission.status != Admission.Status.ENROLLED:
+        raise ValueError("A fee plan can only be created for an enrolled admission.")
+    if FeePlan.objects.filter(admission=admission, status=FeePlan.Status.APPROVED).exists():
+        raise ValueError("This admission already has an approved fee plan.")
+    if FeePlan.objects.filter(admission=admission, status=FeePlan.Status.DRAFT).exists():
+        raise ValueError("This admission already has a draft fee plan.")
+
+    taxable, rate, gst_amount, total_payable = compute_gst_amounts(course_fee, gst_rate)
+    rows = normalize_components(components)
+    validate_components(rows, total_payable)
+
+    plan = FeePlan.objects.create(
+        admission=admission,
+        source_structure=None,
+        version=_next_version(admission),
+        status=FeePlan.Status.APPROVED,
+        currency="INR",
+        course_fee=taxable,
+        gst_rate=rate,
+        gst_amount=gst_amount,
+        total_payable=total_payable,
+        notes=notes or "",
+        approved_at=timezone.now(),
+        approved_by=actor,
+    )
+    _create_installments(plan, rows)
+    return plan
 
 
 def _create_installments(plan: FeePlan, rows: list[FeeComponent]) -> None:
@@ -477,183 +532,45 @@ def _require_course_installment_on_approved_plan(installment: FeeInstallment) ->
         )
 
 
-@transaction.atomic
-def create_draft_fee_plan(
-    admission: Admission,
-    *,
-    course_fee,
-    gst_rate,
-    components,
-    actor,
-    notes: str = "",
-) -> FeePlan:
-    """Create a first draft fee plan for an enrolled admission."""
-    _require_role(actor, PLAN_EDITOR_ROLES, "create fee plans")
+def _require_enrolled_and_unpaid_course_installment(installment: FeeInstallment) -> None:
+    _require_course_installment_on_approved_plan(installment)
+    if installment.fee_plan.admission.status != Admission.Status.ENROLLED:
+        raise ValueError("Due dates can only be changed for an enrolled admission.")
+    from apps.payments.selectors import installment_outstanding
 
-    admission = Admission.objects.select_related("centre").get(pk=admission.pk)
-    _require_centre_access(actor, admission)
-    if admission.status != Admission.Status.ENROLLED:
-        raise ValueError("A fee plan can only be created for an enrolled admission.")
-    if FeePlan.objects.filter(admission=admission, status=FeePlan.Status.APPROVED).exists():
+    if installment_outstanding(installment) <= Decimal("0.00"):
         raise ValueError(
-            "This admission already has an approved fee plan. Create a new version instead."
+            "Due date cannot be changed because this installment is already fully paid."
         )
-    if FeePlan.objects.filter(admission=admission, status=FeePlan.Status.DRAFT).exists():
-        raise ValueError("A draft fee plan already exists for this admission.")
-
-    taxable, rate, gst_amount, total_payable = compute_gst_amounts(course_fee, gst_rate)
-    rows = normalize_components(components)
-    validate_components(rows, total_payable)
-
-    plan = FeePlan.objects.create(
-        admission=admission,
-        version=_next_version(admission),
-        status=FeePlan.Status.DRAFT,
-        course_fee=taxable,
-        gst_rate=rate,
-        gst_amount=gst_amount,
-        total_payable=total_payable,
-        notes=notes or "",
-    )
-    _create_installments(plan, rows)
-    return plan
 
 
-@transaction.atomic
-def update_draft_fee_plan(
-    plan: FeePlan,
-    *,
-    course_fee=None,
-    gst_rate=None,
-    components=None,
-    notes: str | None = None,
-    actor,
-) -> FeePlan:
-    """Edit a draft plan. Approved, superseded, and cancelled plans are rejected."""
-    _require_role(actor, PLAN_EDITOR_ROLES, "edit fee plans")
+def _validate_due_date_bounds(target_date: date, installment: FeeInstallment) -> None:
+    today = timezone.localdate()
+    admission = installment.fee_plan.admission
+    floor_candidates = [today, admission.academic_year.start_date]
+    if admission.enquired_at:
+        floor_candidates.append(timezone.localtime(admission.enquired_at).date())
+    if installment.original_due_date:
+        floor_candidates.append(installment.original_due_date)
+    min_date = min(floor_candidates) - timedelta(days=180)
 
-    plan = FeePlan.objects.select_for_update().select_related("admission__centre").get(pk=plan.pk)
-    _require_centre_access(actor, plan.admission)
-    if plan.status != FeePlan.Status.DRAFT:
-        raise ValueError("Only draft fee plans can be edited.")
+    ceil_candidates = [today, admission.academic_year.end_date]
+    if installment.original_due_date:
+        ceil_candidates.append(installment.original_due_date)
+    max_date = max(ceil_candidates) + timedelta(days=365 * 3)
 
-    taxable, rate, gst_amount, total_payable = compute_gst_amounts(
-        plan.course_fee if course_fee is None else course_fee,
-        plan.gst_rate if gst_rate is None else gst_rate,
-    )
-
-    if components is None:
-        rows = _installment_rows(plan)
-    else:
-        has_due_date_history = (
-            plan.installments.filter(due_date_revisions__isnull=False).exists()
-            or plan.installments.filter(due_date_change_requests__isnull=False).exists()
+    if target_date < min_date or target_date > max_date:
+        raise ValueError(
+            f"Due date must fall between {min_date.isoformat()} and {max_date.isoformat()}."
         )
-        if has_due_date_history:
-            raise ValueError(
-                "Cannot replace components on a plan that already has due-date history."
-            )
-        rows = normalize_components(components)
-
-    validate_components(rows, total_payable)
-
-    plan.course_fee = taxable
-    plan.gst_rate = rate
-    plan.gst_amount = gst_amount
-    plan.total_payable = total_payable
-    if notes is not None:
-        plan.notes = notes
-    plan.save(
-        update_fields=[
-            "course_fee",
-            "gst_rate",
-            "gst_amount",
-            "total_payable",
-            "notes",
-            "updated_at",
-        ]
-    )
-
-    if components is not None:
-        plan.installments.all().delete()
-        _create_installments(plan, rows)
-    return plan
 
 
-@transaction.atomic
-def approve_fee_plan(plan: FeePlan, actor) -> FeePlan:
-    """
-    Approve a draft plan and supersede any previously approved version.
-
-    Exactly one approved plan remains per admission. The previous version's
-    installments and revision history are left untouched.
-    """
-    _require_role(actor, PLAN_APPROVER_ROLES, "approve fee plans")
-
-    plan = FeePlan.objects.select_for_update().select_related("admission__centre").get(pk=plan.pk)
-    _require_centre_access(actor, plan.admission)
-    if plan.status != FeePlan.Status.DRAFT:
-        raise ValueError("Only draft fee plans can be approved.")
-
-    validate_components(_installment_rows(plan), plan.total_payable)
-
-    now = timezone.now()
-    FeePlan.objects.filter(admission=plan.admission, status=FeePlan.Status.APPROVED).exclude(
-        pk=plan.pk
-    ).update(status=FeePlan.Status.SUPERSEDED, updated_at=now)
-
-    plan.status = FeePlan.Status.APPROVED
-    plan.approved_at = now
-    plan.approved_by = actor
-    plan.save(update_fields=["status", "approved_at", "approved_by", "updated_at"])
-    return plan
-
-
-@transaction.atomic
-def create_fee_plan_version(plan: FeePlan, actor) -> FeePlan:
-    """Copy an approved plan into a new draft version without touching the original."""
-    _require_role(actor, PLAN_EDITOR_ROLES, "create fee plan versions")
-
-    source = FeePlan.objects.select_for_update().select_related("admission__centre").get(pk=plan.pk)
-    _require_centre_access(actor, source.admission)
-    if source.status != FeePlan.Status.APPROVED:
-        raise ValueError("Only an approved fee plan can be versioned.")
-    if FeePlan.objects.filter(admission=source.admission, status=FeePlan.Status.DRAFT).exists():
-        raise ValueError("A draft version already exists for this admission.")
-
-    new_plan = FeePlan.objects.create(
-        admission=source.admission,
-        source_structure=source.source_structure,
-        version=_next_version(source.admission),
-        status=FeePlan.Status.DRAFT,
-        supersedes=source,
-        currency=source.currency,
-        course_fee=source.course_fee,
-        gst_rate=source.gst_rate,
-        gst_amount=source.gst_amount,
-        total_payable=source.total_payable,
-        notes=source.notes,
-    )
-    _create_installments(new_plan, _installment_rows(source))
-    return new_plan
-
-
-@transaction.atomic
-def cancel_draft_fee_plan(plan: FeePlan, actor, reason) -> FeePlan:
-    """Abandon a draft plan. Cancelling an approved plan is out of scope."""
-    _require_role(actor, PLAN_APPROVER_ROLES, "cancel fee plans")
-    reason = _validate_reason(reason)
-
-    plan = FeePlan.objects.select_for_update().select_related("admission__centre").get(pk=plan.pk)
-    _require_centre_access(actor, plan.admission)
-    if plan.status != FeePlan.Status.DRAFT:
-        raise ValueError("Only draft fee plans can be cancelled.")
-
-    cancellation_note = f"Cancelled: {reason}"
-    plan.notes = f"{plan.notes}\n\n{cancellation_note}".strip() if plan.notes else cancellation_note
-    plan.status = FeePlan.Status.CANCELLED
-    plan.save(update_fields=["status", "notes", "updated_at"])
-    return plan
+def _require_not_self_approval(actor, requested_by_id: int | None, label: str) -> None:
+    if not actor.is_superuser and requested_by_id is not None and actor.pk == requested_by_id:
+        raise PermissionDenied(
+            f"You cannot decide a {label} that you submitted yourself. "
+            "Another authorised approver must review it."
+        )
 
 
 @transaction.atomic
@@ -666,21 +583,22 @@ def request_due_date_change(
 ) -> DueDateChangeRequest:
     """
     Raise a pending request. Any centre-authorized role may do this, including
-    ``ADMISSIONS``, which cannot apply the change itself.
+    ``ADMISSIONS`` and ``ACCOUNTS``, which cannot apply the change directly.
     """
     if not _is_authenticated(actor):
         raise PermissionDenied("Authentication required.")
 
     installment = (
         FeeInstallment.objects.select_for_update()
-        .select_related("fee_plan__admission__centre")
+        .select_related("fee_plan__admission__centre", "fee_plan__admission__academic_year")
         .get(pk=installment.pk)
     )
     _require_centre_access(actor, installment.fee_plan.admission)
-    _require_course_installment_on_approved_plan(installment)
+    _require_enrolled_and_unpaid_course_installment(installment)
     reason = _validate_reason(reason)
     if proposed_due_date is None:
         raise ValueError("A proposed due date is required.")
+    _validate_due_date_bounds(proposed_due_date, installment)
     if installment.due_date_change_requests.filter(
         status=DueDateChangeRequest.Status.PENDING
     ).exists():
@@ -708,21 +626,25 @@ def decide_due_date_change(
     note: str = "",
 ) -> DueDateChangeRequest:
     """Approve (creating the revision) or reject a pending request."""
-    _require_role(actor, DUE_DATE_APPLIER_ROLES, "decide due-date change requests")
+    _require_due_date_approval(actor, "decide due-date change requests")
 
     request = (
         DueDateChangeRequest.objects.select_for_update()
-        .select_related("installment__fee_plan__admission__centre")
+        .select_related(
+            "installment__fee_plan__admission__centre",
+            "installment__fee_plan__admission__academic_year",
+        )
         .get(pk=request.pk)
     )
     _require_centre_access(actor, request.installment.fee_plan.admission)
     if request.status != DueDateChangeRequest.Status.PENDING:
         raise ValueError("Only pending requests can be decided.")
+    _require_not_self_approval(actor, request.requested_by_id, "due-date change request")
 
     installment = request.installment
-    _require_course_installment_on_approved_plan(installment)
-
     if approve:
+        _require_enrolled_and_unpaid_course_installment(installment)
+        _validate_due_date_bounds(request.proposed_due_date, installment)
         current_due_date = effective_due_date(installment)
         if request.proposed_due_date == current_due_date:
             raise ValueError(
@@ -738,6 +660,7 @@ def decide_due_date_change(
         )
         request.status = DueDateChangeRequest.Status.APPROVED
     else:
+        _require_course_installment_on_approved_plan(installment)
         request.status = DueDateChangeRequest.Status.REJECTED
 
     request.decided_by = actor
@@ -756,23 +679,25 @@ def apply_due_date_revision(
     actor,
 ) -> InstallmentDueDateRevision:
     """
-    Apply a due-date change directly for ``ADMIN``/``MANAGEMENT``/``ACCOUNTS``.
+    Apply a due-date change directly for ``ADMIN``/``MANAGEMENT`` or users
+    granted ``can_approve_due_dates``.
 
     Earlier and later dates are both allowed. Amounts and the original
     suggested date are never touched.
     """
-    _require_role(actor, DUE_DATE_APPLIER_ROLES, "apply due-date revisions")
+    _require_due_date_approval(actor, "apply due-date revisions")
 
     installment = (
         FeeInstallment.objects.select_for_update()
-        .select_related("fee_plan__admission__centre")
+        .select_related("fee_plan__admission__centre", "fee_plan__admission__academic_year")
         .get(pk=installment.pk)
     )
     _require_centre_access(actor, installment.fee_plan.admission)
-    _require_course_installment_on_approved_plan(installment)
+    _require_enrolled_and_unpaid_course_installment(installment)
     reason = _validate_reason(reason)
     if revised_due_date is None:
         raise ValueError("A revised due date is required.")
+    _validate_due_date_bounds(revised_due_date, installment)
 
     current_due_date = effective_due_date(installment)
     if revised_due_date == current_due_date:
