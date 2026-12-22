@@ -1,320 +1,391 @@
 {% extends 'base.html' %}
 
-{% block title %}Dashboard | GIIMS Student Portal{% endblock %}
+{% block title %}Dashboard | GIIMS Portal{% endblock %}
 
 {% block content %}
-<div class="max-w-7xl mx-auto space-y-6">
+<div class="mx-auto max-w-7xl space-y-6">
 
-    <!-- Page Title & Centre Scope -->
-    <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-4">
+    <!-- Header & Primary Actions -->
+    <div class="flex flex-col gap-4 sm:flex-row sm:items-center sm:justify-between">
         <div>
-            <h1 class="text-2xl font-bold tracking-tight text-slate-900 sm:text-3xl">GIIMS Administrative Dashboard</h1>
-            <p class="mt-1 text-sm text-slate-500">Live centre-scoped admissions, fee schedules, collections, and approval queues.</p>
-        </div>
-        <div class="flex flex-wrap items-center gap-2">
-            <span class="inline-flex items-center rounded-lg bg-indigo-50 px-3 py-1.5 text-xs font-semibold text-indigo-700 ring-1 ring-inset ring-indigo-700/10">
+            <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Dashboard</h1>
+            <p class="mt-0.5 text-sm text-slate-500">
                 As of {{ today|date:"d M Y" }}
-            </span>
-            {% if request.user.primary_centre %}
-                <span class="inline-flex items-center rounded-lg bg-slate-100 px-3 py-1.5 text-xs font-medium text-slate-700 ring-1 ring-inset ring-slate-500/10">
-                    Centre: {{ request.user.primary_centre.name }} ({{ request.user.primary_centre.code }})
-                </span>
-            {% elif request.user.has_all_centres_access %}
-                <span class="inline-flex items-center rounded-lg bg-emerald-50 px-3 py-1.5 text-xs font-medium text-emerald-700 ring-1 ring-inset ring-emerald-500/10">
-                    Scope: All Centres ({{ accessible_centres|length }})
-                </span>
-            {% endif %}
-        </div>
-    </div>
-
-    <!-- 4 Key Metric Cards -->
-    <div class="grid grid-cols-1 gap-5 sm:grid-cols-2 lg:grid-cols-4">
-
-        <!-- Total Admissions -->
-        <div class="relative overflow-hidden rounded-xl border border-slate-200 bg-white p-5 shadow-xs hover:border-slate-300 transition-all">
-            <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Admissions</span>
-                <a href="{% url 'admissions:admission_list' %}" class="rounded-full bg-slate-100 px-2 py-0.5 text-[10px] font-semibold text-slate-600 hover:bg-slate-200">View</a>
-            </div>
-            <p class="mt-3 text-3xl font-bold tracking-tight text-slate-900">{{ total_admissions }}</p>
-            <div class="mt-2 flex items-center text-xs text-emerald-600 font-medium">
-                <span>{{ enrolled_admissions }} enrolled</span>
-                <span class="mx-1.5 text-slate-300">&bull;</span>
-                <span class="text-amber-600">{{ enquired_admissions }} enquired</span>
-            </div>
-            <p class="mt-1 text-[11px] text-slate-400">Across {{ accessible_centres|length }} accessible centre{{ accessible_centres|length|pluralize }}</p>
-        </div>
-
-        <!-- Month Collections -->
-        <div class="relative overflow-hidden rounded-xl border border-slate-200 bg-white p-5 shadow-xs hover:border-slate-300 transition-all">
-            <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">This Month's Collections</span>
-                {% if can_view_finance %}
-                    <a href="{% url 'reports:collection_report' %}" class="rounded-full bg-emerald-100 px-2 py-0.5 text-[10px] font-semibold text-emerald-800 hover:bg-emerald-200">Report</a>
+                &middot;
+                {% if request.user.primary_centre %}
+                    {{ request.user.primary_centre.name }} ({{ request.user.primary_centre.code }})
+                {% elif request.user.has_all_centres_access %}
+                    All Centres ({{ accessible_centres|length }})
+                {% else %}
+                    {{ accessible_centres|length }} assigned centre{{ accessible_centres|length|pluralize }}
                 {% endif %}
-            </div>
-            <p class="mt-3 text-3xl font-bold tracking-tight text-slate-900">&#8377; {{ month_collection|floatformat:2 }}</p>
-            <div class="mt-2 flex items-center text-xs text-slate-600">
-                <span class="font-medium text-slate-700">{{ month_receipt_count }} receipt{{ month_receipt_count|pluralize }}</span>
-                <span class="mx-1.5 text-slate-300">&bull;</span>
-                <span class="text-slate-500">Since {{ month_start|date:"d M Y" }}</span>
-            </div>
-            <p class="mt-1 text-[11px] text-slate-400">Posted collections in scope</p>
-        </div>
-
-        <!-- Outstanding & Overdue Fees -->
-        <div class="relative overflow-hidden rounded-xl border border-slate-200 bg-white p-5 shadow-xs hover:border-slate-300 transition-all">
-            <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Outstanding Fees</span>
-                {% if can_view_finance %}
-                    <a href="{% url 'reports:outstanding_report' %}" class="rounded-full bg-rose-100 px-2 py-0.5 text-[10px] font-semibold text-rose-800 hover:bg-rose-200">Details</a>
-                {% endif %}
-            </div>
-            <p class="mt-3 text-3xl font-bold tracking-tight text-rose-600">&#8377; {{ total_outstanding|floatformat:2 }}</p>
-            <div class="mt-2 flex items-center text-xs text-rose-600 font-medium">
-                <span>Overdue: &#8377; {{ overdue_outstanding|floatformat:2 }}</span>
-            </div>
-            <p class="mt-1 text-[11px] text-slate-400">Available advance credit: &#8377; {{ available_credit|floatformat:2 }}</p>
-        </div>
-
-        <!-- Pending Finance Approvals -->
-        <div class="relative overflow-hidden rounded-xl border border-slate-200 bg-white p-5 shadow-xs hover:border-slate-300 transition-all">
-            <div class="flex items-center justify-between">
-                <span class="text-xs font-semibold uppercase tracking-wider text-slate-500">Pending Requests</span>
-                {% if can_view_finance %}
-                    <a href="{% url 'reports:adjustments_report' %}" class="rounded-full bg-indigo-100 px-2 py-0.5 text-[10px] font-semibold text-indigo-800 hover:bg-indigo-200">Queue</a>
-                {% endif %}
-            </div>
-            <p class="mt-3 text-3xl font-bold tracking-tight text-slate-900">
-                {{ pending_due_date_count }} / {{ pending_refund_count }} / {{ pending_reversal_count }}
             </p>
-            <div class="mt-2 flex items-center text-xs text-indigo-600 font-medium">
-                <span>{{ pending_due_date_count }} Due-Date</span>
-                <span class="mx-1.5 text-slate-300">&bull;</span>
-                <span>{{ pending_refund_count }} Refunds</span>
-                <span class="mx-1.5 text-slate-300">&bull;</span>
-                <span>{{ pending_reversal_count }} Reversals</span>
-            </div>
-            <p class="mt-1 text-[11px] text-slate-400">Reassignments pending: {{ pending_reassignment_count }}</p>
         </div>
 
-    </div>
-
-    <!-- Quick Actions Bar -->
-    <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-        <h2 class="text-xs font-semibold uppercase tracking-wider text-slate-500 mb-3">Quick Actions</h2>
-        <div class="flex flex-wrap items-center gap-3">
+        <div class="flex flex-wrap items-center gap-2.5">
             {% if request.user.is_superuser or request.user.role == 'ADMIN' or request.user.role == 'MANAGEMENT' or request.user.role == 'ADMISSIONS' %}
-            <a href="{% url 'admissions:enquiry_create' %}" class="inline-flex items-center gap-2 rounded-lg bg-indigo-600 px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-indigo-500 transition-colors">
-                <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
-                </svg>
-                New Admission
-            </a>
+                <a href="{% url 'admissions:enquiry_create' %}" class="ui-btn-primary">
+                    <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M12 4.5v15m7.5-7.5h-15" />
+                    </svg>
+                    New Admission
+                </a>
             {% endif %}
-
             {% if can_view_finance %}
-            <a href="{% url 'payments:payment_create' %}" class="inline-flex items-center gap-2 rounded-lg bg-emerald-600 px-4 py-2.5 text-sm font-semibold text-white shadow-xs hover:bg-emerald-500 transition-colors">
-                <svg class="h-4 w-4" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M2.25 18.75a60.07 60.07 0 0 1 15.797 2.101c.727.198 1.453-.342 1.453-1.096V18.75M3.75 4.5v.75A.75.75 0 0 1 3 6H2.25m0 0v10.5m0-10.5h19.5m0 0v10.5m0 0h-7.5m7.5 0v.75c0 .754-.726 1.294-1.453 1.096A60.07 60.07 0 0 1 12 21.75" />
-                </svg>
-                Record Payment
-            </a>
+                <a href="{% url 'payments:payment_create' %}" class="ui-btn-secondary">
+                    <svg class="h-4 w-4 text-slate-500" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor" aria-hidden="true">
+                        <path stroke-linecap="round" stroke-linejoin="round" d="M2.25 18.75a60.07 60.07 0 0 1 15.797 2.101c.727.198 1.453-.342 1.453-1.096V18.75M3.75 4.5v.75A.75.75 0 0 1 3 6H2.25m0 0v10.5m0-10.5h19.5m0 0v10.5m0 0h-7.5m7.5 0v.75c0 .754-.726 1.294-1.453 1.096A60.07 60.07 0 0 1 12 21.75" />
+                    </svg>
+                    Record Payment
+                </a>
             {% endif %}
-
-            <a href="{% url 'reports:ledger_index' %}" class="inline-flex items-center gap-2 rounded-lg bg-white px-4 py-2.5 text-sm font-medium text-slate-700 ring-1 ring-inset ring-slate-300 hover:bg-slate-50 transition-colors">
-                <svg class="h-4 w-4 text-slate-500" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M21 21l-5.197-5.197m0 0A7.5 7.5 0 105.196 5.196a7.5 7.5 0 0010.607 10.607z" />
-                </svg>
-                Student Ledger Lookup
-            </a>
-
-            <a href="{% url 'reports:report_hub' %}" class="inline-flex items-center gap-2 rounded-lg bg-white px-4 py-2.5 text-sm font-medium text-slate-700 ring-1 ring-inset ring-slate-300 hover:bg-slate-50 transition-colors">
-                <svg class="h-4 w-4 text-slate-500" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
-                    <path stroke-linecap="round" stroke-linejoin="round" d="M3 16.5v2.25A2.25 2.25 0 0 0 5.25 21h13.5A2.25 2.25 0 0 0 21 18.75V16.5M16.5 12 12 16.5m0 0L7.5 12m4.5 4.5V3" />
-                </svg>
-                Reports &amp; Exports
-            </a>
         </div>
     </div>
 
-    <!-- Interactive Client & Server Components: Alpine.js + HTMX -->
-    <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+    <!-- 4 Crisp KPI Cards -->
+    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+        <a href="{% url 'admissions:admission_list' %}" class="ui-card block p-5 hover:border-slate-300 transition-colors">
+            <p class="text-xs font-medium text-slate-500">Admissions</p>
+            <p class="mt-2 text-2xl font-semibold tracking-tight text-slate-900 tabular-nums">{{ total_admissions }}</p>
+            <p class="mt-1.5 text-xs text-slate-500">
+                <span class="font-medium text-emerald-700">{{ enrolled_admissions }}</span> enrolled
+                &middot;
+                <span class="font-medium text-amber-700">{{ enquired_admissions }}</span> enquired
+            </p>
+        </a>
 
-        <!-- Left 2 Cols: Interactive Tabbed Fee & Admission Feed -->
-        <div class="lg:col-span-2 rounded-xl border border-slate-200 bg-white shadow-xs overflow-hidden"
-             x-data="{ activeTab: 'collections' }">
-
-            <div class="border-b border-slate-200 px-5 pt-4 pb-2 flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
-                <div>
-                    <h2 class="text-sm font-bold text-slate-900">Centre Activity Feed</h2>
-                    <p class="text-xs text-slate-400">Recent posted receipts and admissions in your centre scope</p>
+        {% if can_view_finance %}
+            <a href="{% url 'reports:collection_report' %}" class="ui-card block p-5 hover:border-slate-300 transition-colors">
+                <p class="text-xs font-medium text-slate-500">Collected This Month (Net)</p>
+                <p class="mt-2 text-2xl font-semibold tracking-tight text-slate-900 tabular-nums">&#8377; {{ month_net_collection|floatformat:2 }}</p>
+                <p class="mt-1.5 text-xs text-slate-500 tabular-nums">
+                    {% if month_refund_total > 0 %}
+                        Gross &#8377; {{ month_collection|floatformat:2 }} &minus; Refunds &#8377; {{ month_refund_total|floatformat:2 }}
+                    {% else %}
+                        {{ month_receipt_count }} receipt{{ month_receipt_count|pluralize }} since {{ month_start|date:"d M" }}
+                    {% endif %}
+                </p>
+            </a>
+            <a href="{% url 'reports:outstanding_report' %}" class="ui-card block p-5 hover:border-slate-300 transition-colors">
+                <p class="text-xs font-medium text-slate-500">Outstanding Fees</p>
+                <p class="mt-2 text-2xl font-semibold tracking-tight {% if total_outstanding > 0 %}text-rose-600{% else %}text-slate-900{% endif %} tabular-nums">&#8377; {{ total_outstanding|floatformat:2 }}</p>
+                <p class="mt-1.5 text-xs text-slate-500 tabular-nums">
+                    Overdue &#8377; {{ overdue_outstanding|floatformat:2 }}
+                </p>
+            </a>
+            {% if request.user.can_view_any_approval_queue %}
+                <a href="{% if request.user.can_view_due_date_requests %}{% url 'fees:due_date_request_list' %}{% elif request.user.can_view_refund_requests %}{% url 'payments:refund_list' %}{% else %}{% url 'payments:reversal_list' %}{% endif %}" class="ui-card block p-5 hover:border-slate-300 transition-colors">
+                    <p class="text-xs font-medium text-slate-500">Pending Approvals</p>
+                    <p class="mt-2 text-2xl font-semibold tracking-tight text-slate-900 tabular-nums">
+                        {{ pending_due_date_count|add:pending_refund_count|add:pending_reversal_count }}
+                    </p>
+                    <p class="mt-1.5 text-xs text-slate-500">
+                        {{ pending_due_date_count }} due-date &middot; {{ pending_refund_count }} refund &middot; {{ pending_reversal_count }} reversal
+                    </p>
+                </a>
+            {% else %}
+                <div class="ui-card p-5">
+                    <p class="text-xs font-medium text-slate-500">Pending Approvals</p>
+                    <p class="mt-2 text-2xl font-semibold tracking-tight text-slate-900 tabular-nums">
+                        {{ pending_due_date_count|add:pending_refund_count|add:pending_reversal_count }}
+                    </p>
+                    <p class="mt-1.5 text-xs text-slate-500">
+                        {{ pending_due_date_count }} due-date &middot; {{ pending_refund_count }} refund &middot; {{ pending_reversal_count }} reversal
+                    </p>
                 </div>
-
-                <!-- Alpine.js Tabs -->
-                <div class="flex items-center gap-1 bg-slate-100 p-1 rounded-lg text-xs font-medium">
-                    <button @click="activeTab = 'collections'"
-                            :class="activeTab === 'collections' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'"
-                            class="px-3 py-1.5 rounded-md transition-all">
-                        Recent Collections
-                    </button>
-                    <button @click="activeTab = 'admissions'"
-                            :class="activeTab === 'admissions' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'"
-                            class="px-3 py-1.5 rounded-md transition-all">
-                        Recent Admissions
-                    </button>
-                </div>
+            {% endif %}
+        {% else %}
+            <div class="ui-card p-5">
+                <p class="text-xs font-medium text-slate-500">Collected This Month</p>
+                <p class="mt-2 text-2xl font-semibold tracking-tight text-slate-900 tabular-nums">&#8377; {{ month_collection|floatformat:2 }}</p>
+                <p class="mt-1.5 text-xs text-slate-500">
+                    {{ month_receipt_count }} receipt{{ month_receipt_count|pluralize }} since {{ month_start|date:"d M" }}
+                </p>
             </div>
+            <div class="ui-card p-5">
+                <p class="text-xs font-medium text-slate-500">Outstanding Fees</p>
+                <p class="mt-2 text-2xl font-semibold tracking-tight {% if total_outstanding > 0 %}text-rose-600{% else %}text-slate-900{% endif %} tabular-nums">&#8377; {{ total_outstanding|floatformat:2 }}</p>
+                <p class="mt-1.5 text-xs text-slate-500 tabular-nums">
+                    Overdue &#8377; {{ overdue_outstanding|floatformat:2 }}
+                </p>
+            </div>
+            <div class="ui-card p-5">
+                <p class="text-xs font-medium text-slate-500">Pending Approvals</p>
+                <p class="mt-2 text-2xl font-semibold tracking-tight text-slate-900 tabular-nums">
+                    {{ pending_due_date_count|add:pending_refund_count|add:pending_reversal_count }}
+                </p>
+                <p class="mt-1.5 text-xs text-slate-500">
+                    {{ pending_due_date_count }} due-date &middot; {{ pending_refund_count }} refund &middot; {{ pending_reversal_count }} reversal
+                </p>
+            </div>
+        {% endif %}
+    </div>
 
-            <!-- Tab 1: Recent Collections Content -->
-            <div x-show="activeTab === 'collections'" class="divide-y divide-slate-100">
-                {% for payment in recent_payments %}
-                    <div class="p-4 flex items-center justify-between hover:bg-slate-50/50 transition-colors">
-                        <div class="flex items-center gap-3">
-                            <div class="h-10 w-10 rounded-full bg-emerald-50 text-emerald-700 flex items-center justify-center font-bold text-xs shrink-0">
-                                RCP
-                            </div>
-                            <div>
-                                <p class="text-sm font-semibold text-slate-800">
-                                    {% if can_view_finance %}
-                                        <a href="{% url 'payments:payment_detail' payment.pk %}" class="text-indigo-600 hover:text-indigo-900">
+    <!-- Main 2-Column Content -->
+    <div class="grid grid-cols-1 gap-6 lg:grid-cols-3">
+
+        <div class="space-y-6 lg:col-span-2">
+            {% if can_view_finance %}
+                <!-- Card 1: Collections & Due Dates (Finance Roles) -->
+                <section class="ui-card overflow-hidden" x-data="{ activeTab: 'collections' }">
+                    <div class="flex flex-col gap-3 border-b border-slate-100 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+                        <h2 class="text-sm font-semibold text-slate-900">Collections &amp; Due Dates</h2>
+                        <div class="inline-flex rounded-lg bg-slate-100 p-0.5 text-xs font-medium" role="tablist" aria-label="Collections and due dates">
+                            <button type="button"
+                                    role="tab"
+                                    :aria-selected="activeTab === 'collections'"
+                                    @click="activeTab = 'collections'"
+                                    :class="activeTab === 'collections' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'"
+                                    class="rounded-md px-3 py-1.5 transition-colors cursor-pointer">
+                                Collections
+                            </button>
+                            <button type="button"
+                                    role="tab"
+                                    :aria-selected="activeTab === 'due_dates'"
+                                    @click="activeTab = 'due_dates'"
+                                    :class="activeTab === 'due_dates' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'"
+                                    class="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 transition-colors cursor-pointer">
+                                <span>Due Dates</span>
+                                {% if overdue_due_count or due_today_count %}
+                                    <span class="rounded-full bg-rose-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-rose-800 tabular-nums">{{ overdue_due_count|add:due_today_count }}</span>
+                                {% endif %}
+                            </button>
+                        </div>
+                    </div>
+
+                    <!-- Collections Tab -->
+                    <div x-show="activeTab === 'collections'" class="divide-y divide-slate-100">
+                        {% for payment in recent_payments %}
+                            <div class="flex items-center justify-between gap-4 px-5 py-3.5 hover:bg-slate-50/70 transition-colors">
+                                <div class="min-w-0">
+                                    <p class="truncate text-sm font-medium text-slate-900">
+                                        <a href="{% url 'payments:payment_detail' payment.pk %}" class="font-mono text-xs text-indigo-600 hover:text-indigo-500">
                                             {{ payment.receipt.number|default:"Unreceipted" }}
                                         </a>
-                                    {% else %}
-                                        {{ payment.receipt.number|default:"Unreceipted" }}
-                                    {% endif %}
-                                </p>
-                                <p class="text-xs text-slate-500">
-                                    Student: {{ payment.admission.student.get_full_name }} &bull;
-                                    {{ payment.paid_on|date:"d M Y" }}
+                                        <span class="ml-2 text-slate-800">{{ payment.admission.student.get_full_name }}</span>
+                                    </p>
+                                    <p class="mt-0.5 text-xs text-slate-500">
+                                        {{ payment.paid_on|date:"d M Y" }} &middot; {{ payment.get_mode_display }} &middot; {{ payment.centre.code }}
+                                    </p>
+                                </div>
+                                <p class="shrink-0 text-sm font-semibold tabular-nums {% if payment.status == 'POSTED' %}text-emerald-700{% else %}text-rose-700{% endif %}">
+                                    &#8377; {{ payment.amount|floatformat:2 }}
                                 </p>
                             </div>
-                        </div>
-                        <div class="text-right">
-                            <p class="text-sm font-bold {% if payment.status == 'POSTED' %}text-emerald-700{% else %}text-red-700{% endif %}">
-                                &#8377; {{ payment.amount|floatformat:2 }}
-                            </p>
-                            <span class="inline-flex items-center rounded-md bg-slate-100 px-2 py-0.5 text-[10px] font-medium text-slate-700">
-                                {{ payment.get_mode_display }} &middot; {{ payment.centre.code }}
-                            </span>
-                        </div>
+                        {% empty %}
+                            <div class="px-5 py-10 text-center text-sm text-slate-500">
+                                No recent payments in your scope.
+                            </div>
+                        {% endfor %}
                     </div>
-                {% empty %}
-                    <div class="p-6 text-center text-sm text-slate-500">
-                        No payments have been recorded in your centre scope yet.
-                    </div>
-                {% endfor %}
-            </div>
 
-            <!-- Tab 2: Recent Admissions Content -->
-            <div x-show="activeTab === 'admissions'" style="display: none;" class="divide-y divide-slate-100">
-                {% for admission in recent_admissions %}
-                    <div class="p-4 flex items-center justify-between hover:bg-slate-50/50 transition-colors">
-                        <div class="flex items-center gap-3">
-                            <div class="h-10 w-10 rounded-full bg-indigo-50 text-indigo-700 flex items-center justify-center font-bold text-xs shrink-0">
-                                ADM
-                            </div>
-                            <div>
-                                <p class="text-sm font-semibold text-slate-800">
-                                    <a href="{% url 'admissions:admission_detail' admission.pk %}" class="text-indigo-600 hover:text-indigo-900">
-                                        {{ admission.student.student_id|default:"ENQUIRY" }} &bull; {{ admission.student.get_full_name }}
+                    <!-- Due Dates Tab -->
+                    <div x-show="activeTab === 'due_dates'" style="display: none;">
+                        <div class="flex flex-wrap items-center gap-2 border-b border-slate-100 bg-slate-50/50 px-5 py-2.5 text-xs font-medium">
+                            <a href="{% url 'reports:due_reminders' %}?bucket=DUE_TODAY"
+                               class="ui-badge bg-amber-50 text-amber-700 ring-amber-600/20 hover:bg-amber-100">
+                                Due Today: {{ due_today_count }}
+                            </a>
+                            <a href="{% url 'reports:due_reminders' %}?bucket=UPCOMING"
+                               class="ui-badge bg-indigo-50 text-indigo-700 ring-indigo-600/20 hover:bg-indigo-100">
+                                Upcoming 7d: {{ upcoming_due_count }}
+                            </a>
+                            <a href="{% url 'reports:due_reminders' %}?bucket=OVERDUE"
+                               class="ui-badge bg-rose-50 text-rose-700 ring-rose-600/20 hover:bg-rose-100">
+                                Overdue: {{ overdue_due_count }}
+                            </a>
+                        </div>
+                        <div class="divide-y divide-slate-100">
+                            {% for r in due_reminders %}
+                                <div class="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 hover:bg-slate-50/70 transition-colors">
+                                    <div class="min-w-0">
+                                        <p class="truncate text-sm font-medium text-slate-900">
+                                            <a href="{% url 'reports:student_ledger' r.admission.pk %}" class="hover:text-indigo-600">
+                                                {{ r.admission.student.get_full_name }}
+                                            </a>
+                                            <span class="ml-1.5 font-mono text-xs text-slate-400">{{ r.admission.student.student_id|default:"No ID" }}</span>
+                                        </p>
+                                        <p class="mt-0.5 text-xs text-slate-500">
+                                            #{{ r.installment.sequence }} {{ r.installment.description }}
+                                            &middot; Due {{ r.effective_due_date|date:"d M Y" }}
+                                            &middot; {{ r.admission.centre.code }}
+                                        </p>
+                                    </div>
+                                    <div class="flex shrink-0 items-center gap-3">
+                                        {% if r.status == 'OVERDUE' %}
+                                            <span class="ui-badge bg-rose-50 text-rose-700 ring-rose-600/20">Overdue {{ r.days_overdue }}d</span>
+                                        {% elif r.status == 'DUE_TODAY' %}
+                                            <span class="ui-badge bg-amber-50 text-amber-700 ring-amber-600/20">Due Today</span>
+                                        {% else %}
+                                            <span class="ui-badge bg-indigo-50 text-indigo-700 ring-indigo-600/20">In {{ r.days_delta }}d</span>
+                                        {% endif %}
+                                        <span class="text-sm font-semibold tabular-nums text-slate-900">&#8377; {{ r.outstanding|floatformat:2 }}</span>
+                                        <a href="{% url 'payments:payment_create' %}?admission={{ r.admission.pk }}" class="text-xs font-medium text-indigo-600 hover:text-indigo-500">Collect</a>
+                                    </div>
+                                </div>
+                            {% empty %}
+                                <div class="px-5 py-10 text-center text-sm text-slate-500">
+                                    No unpaid installments overdue, due today, or due within the next 7 days.
+                                </div>
+                            {% endfor %}
+                        </div>
+                    </div>
+
+                    <div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/50 px-5 py-2.5 text-xs">
+                        <a href="{% url 'reports:ledger_index' %}" class="font-medium text-slate-600 hover:text-slate-900">Student ledgers</a>
+                        <a href="{% url 'reports:due_reminders' %}" class="font-medium text-indigo-600 hover:text-indigo-500">All due reminders &rarr;</a>
+                    </div>
+                </section>
+            {% endif %}
+
+            <!-- Card 2: Admissions & Enquiries -->
+            <section class="ui-card overflow-hidden" x-data="{ activeTab: 'admissions' }">
+                <div class="flex flex-col gap-3 border-b border-slate-100 px-5 py-4 sm:flex-row sm:items-center sm:justify-between">
+                    <h2 class="text-sm font-semibold text-slate-900">Admissions &amp; Enquiries</h2>
+                    <div class="inline-flex rounded-lg bg-slate-100 p-0.5 text-xs font-medium" role="tablist" aria-label="Admissions and enquiries">
+                        <button type="button"
+                                role="tab"
+                                :aria-selected="activeTab === 'admissions'"
+                                @click="activeTab = 'admissions'"
+                                :class="activeTab === 'admissions' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'"
+                                class="rounded-md px-3 py-1.5 transition-colors cursor-pointer">
+                            Admissions
+                        </button>
+                        <button type="button"
+                                role="tab"
+                                :aria-selected="activeTab === 'enquired'"
+                                @click="activeTab = 'enquired'"
+                                :class="activeTab === 'enquired' ? 'bg-white text-slate-900 shadow-xs' : 'text-slate-600 hover:text-slate-900'"
+                                class="inline-flex items-center gap-1.5 rounded-md px-3 py-1.5 transition-colors cursor-pointer">
+                            <span>Enquired</span>
+                            {% if enquired_admissions %}
+                                <span class="rounded-full bg-amber-100 px-1.5 py-0.5 text-[10px] font-semibold leading-none text-amber-800 tabular-nums">{{ enquired_admissions }}</span>
+                            {% endif %}
+                        </button>
+                    </div>
+                </div>
+
+                <!-- Admissions Tab -->
+                <div x-show="activeTab === 'admissions'" class="divide-y divide-slate-100">
+                    {% for admission in recent_admissions %}
+                        <div class="flex items-center justify-between gap-4 px-5 py-3.5 hover:bg-slate-50/70 transition-colors">
+                            <div class="min-w-0">
+                                <p class="truncate text-sm font-medium text-slate-900">
+                                    <a href="{% url 'admissions:admission_detail' admission.pk %}" class="text-slate-900 hover:text-indigo-600">
+                                        {{ admission.student.get_full_name }}
                                     </a>
+                                    <span class="ml-1.5 font-mono text-xs text-slate-400">{{ admission.student.student_id|default:"Enquiry" }}</span>
                                 </p>
-                                <p class="text-xs text-slate-500">
-                                    Course: {{ admission.course.name }} &bull; Batch: {{ admission.batch.code }} &bull; {{ admission.centre.code }}
+                                <p class="mt-0.5 text-xs text-slate-500">
+                                    {{ admission.course.name }} &middot; {{ admission.batch.code }} &middot; {{ admission.centre.code }}
                                 </p>
                             </div>
+                            <div class="flex shrink-0 items-center gap-3">
+                                <a href="{% url 'reports:student_ledger' admission.pk %}" class="text-xs font-medium text-indigo-600 hover:text-indigo-500">Ledger</a>
+                                <span class="ui-badge {% if admission.status == 'ENROLLED' %}bg-emerald-50 text-emerald-700 ring-emerald-600/20{% elif admission.status == 'ENQUIRED' %}bg-amber-50 text-amber-700 ring-amber-600/20{% else %}bg-slate-100 text-slate-600 ring-slate-500/20{% endif %}">
+                                    {{ admission.get_status_display }}
+                                </span>
+                            </div>
                         </div>
-                        <div class="flex items-center gap-2">
-                            <a href="{% url 'reports:student_ledger' admission.pk %}" class="text-xs font-medium text-indigo-600 hover:text-indigo-900">Ledger</a>
-                            <span class="inline-flex items-center rounded-full px-2.5 py-0.5 text-xs font-medium {% if admission.status == 'ENROLLED' %}bg-emerald-50 text-emerald-700{% else %}bg-amber-50 text-amber-700{% endif %}">
-                                {{ admission.get_status_display }}
-                            </span>
+                    {% empty %}
+                        <div class="px-5 py-10 text-center text-sm text-slate-500">
+                            No recent admissions in your scope.
                         </div>
-                    </div>
-                {% empty %}
-                    <div class="p-6 text-center text-sm text-slate-500">
-                        No admissions have been recorded in your centre scope yet.
-                    </div>
-                {% endfor %}
-            </div>
+                    {% endfor %}
+                </div>
 
-            <div class="bg-slate-50 p-3 text-center border-t border-slate-100 flex items-center justify-between px-5 text-xs text-slate-500">
-                <span>Showing latest records in your authorized centre scope</span>
-                <a href="{% url 'reports:admission_register' %}" class="font-medium text-indigo-600 hover:text-indigo-900">Open full register &rarr;</a>
-            </div>
+                <!-- Enquired Students Tab -->
+                <div x-show="activeTab === 'enquired'" style="display: none;" class="divide-y divide-slate-100">
+                    {% for admission in enquired_students %}
+                        <div class="flex flex-wrap items-center justify-between gap-4 px-5 py-3.5 hover:bg-slate-50/70 transition-colors">
+                            <div class="min-w-0">
+                                <p class="truncate text-sm font-medium text-slate-900">
+                                    <a href="{% url 'admissions:admission_detail' admission.pk %}" class="text-slate-900 hover:text-indigo-600">
+                                        {{ admission.student.get_full_name }}
+                                    </a>
+                                    <span class="ml-1.5 text-xs font-normal text-slate-400">{{ admission.student.phone }}</span>
+                                </p>
+                                <p class="mt-0.5 text-xs text-slate-500">
+                                    {{ admission.course.name }} &middot; {{ admission.batch.code }} &middot; {{ admission.centre.code }} &middot; {{ admission.enquired_at|date:"d M Y" }}
+                                </p>
+                            </div>
+                            <div class="flex shrink-0 items-center gap-3">
+                                <span class="ui-badge bg-amber-50 text-amber-700 ring-amber-600/20">Enquired</span>
+                                {% if request.user.is_superuser or request.user.role == 'ADMIN' or request.user.role == 'MANAGEMENT' or request.user.role == 'ADMISSIONS' %}
+                                    <a href="{% url 'admissions:enroll' admission.pk %}" class="text-xs font-medium text-indigo-600 hover:text-indigo-500">Enroll</a>
+                                {% endif %}
+                            </div>
+                        </div>
+                    {% empty %}
+                        <div class="px-5 py-10 text-center text-sm text-slate-500">
+                            No enquired students awaiting enrollment in your scope.
+                        </div>
+                    {% endfor %}
+                </div>
+
+                <div class="flex flex-wrap items-center justify-between gap-2 border-t border-slate-100 bg-slate-50/50 px-5 py-2.5 text-xs">
+                    <a href="{% url 'admissions:admission_list' %}?status=ENQUIRED" class="font-medium text-slate-600 hover:text-slate-900">All enquiries</a>
+                    <a href="{% url 'reports:admission_register' %}" class="font-medium text-indigo-600 hover:text-indigo-500">Admission register &rarr;</a>
+                </div>
+            </section>
         </div>
 
-        <!-- Right 1 Col: HTMX Live Queue & Financial Integrity -->
-        <div class="space-y-6">
-
-            <!-- HTMX Live Workflow Queue Card -->
-            <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-                <div class="flex items-center justify-between mb-3">
-                    <h2 class="text-sm font-bold text-slate-900">Approval &amp; Workflow Queue</h2>
-                    <span class="rounded-md bg-purple-50 text-purple-700 px-2 py-0.5 text-[10px] font-semibold">HTMX Live</span>
-                </div>
-                <p class="text-xs text-slate-500 mb-4">Pending finance approvals and requests across your accessible centres.</p>
-
-                <div id="htmx-demo-target" class="rounded-lg bg-slate-50 p-4 border border-slate-200 text-xs space-y-2">
-                    <div class="flex items-center justify-between text-slate-700">
-                        <span>Due-date change requests:</span>
-                        <span class="font-semibold">{{ pending_due_date_count }}</span>
-                    </div>
-                    <div class="flex items-center justify-between text-slate-700">
-                        <span>Fee plan reassignments:</span>
-                        <span class="font-semibold">{{ pending_reassignment_count }}</span>
-                    </div>
-                    <div class="flex items-center justify-between text-slate-700">
-                        <span>Pending refunds:</span>
-                        <span class="font-semibold">{{ pending_refund_count }}</span>
-                    </div>
-                    <div class="flex items-center justify-between text-slate-700">
-                        <span>Pending payment reversals:</span>
-                        <span class="font-semibold">{{ pending_reversal_count }}</span>
-                    </div>
-                </div>
-
-                <div class="mt-4">
-                    <button hx-get="{% url 'dashboard' %}"
-                            hx-target="#htmx-demo-target"
-                            hx-select="#htmx-demo-target"
-                            hx-swap="outerHTML"
-                            class="w-full inline-flex items-center justify-center gap-1.5 rounded-lg border border-slate-300 bg-white px-3 py-2 text-xs font-semibold text-slate-700 shadow-xs hover:bg-slate-50 transition-colors">
-                        <svg class="h-3.5 w-3.5 text-slate-500" fill="none" viewBox="0 0 24 24" stroke-width="2" stroke="currentColor">
-                            <path stroke-linecap="round" stroke-linejoin="round" d="M16.023 9.348h4.992v-.001M2.985 19.644v-4.992m0 0h4.992m-4.993 0 3.181 3.183a8.25 8.25 0 0 0 13.803-3.7M4.031 9.865a8.25 8.25 0 0 1 13.803-3.7l3.181 3.182m0-4.991v4.99" />
-                        </svg>
-                        Refresh Queue via HTMX
-                    </button>
-                </div>
+        <!-- Pending Approvals Queue -->
+        <section class="ui-card flex flex-col p-5 lg:self-start">
+            <div class="flex items-center justify-between mb-4">
+                <h2 class="text-sm font-semibold text-slate-900">Pending Approvals</h2>
+                <button type="button"
+                        hx-get="{% url 'dashboard' %}"
+                        hx-target="#htmx-demo-target"
+                        hx-select="#htmx-demo-target"
+                        hx-swap="outerHTML"
+                        class="text-xs font-medium text-indigo-600 hover:text-indigo-500 cursor-pointer">
+                    Refresh
+                </button>
             </div>
 
-            <!-- Centre Scoping & Auditing Guidelines Card -->
-            <div class="rounded-xl border border-slate-200 bg-white p-5 shadow-xs">
-                <h2 class="text-sm font-bold text-slate-900 mb-2">Financial Integrity &amp; Rules</h2>
-                <ul class="space-y-2 text-xs text-slate-600">
-                    <li class="flex items-start gap-2">
-                        <span class="text-indigo-600 font-bold">&#10003;</span>
-                        <span>Server-side authorization and centre-level scoping on all queries and exports.</span>
-                    </li>
-                    <li class="flex items-start gap-2">
-                        <span class="text-indigo-600 font-bold">&#10003;</span>
-                        <span>Receipt numbers are strictly immutable and concurrency-locked; reprints are audited.</span>
-                    </li>
-                    <li class="flex items-start gap-2">
-                        <span class="text-indigo-600 font-bold">&#10003;</span>
-                        <span>All monetary amounts handled via <code>DecimalField</code>.</span>
-                    </li>
-                    <li class="flex items-start gap-2">
-                        <span class="text-indigo-600 font-bold">&#10003;</span>
-                        <span>Zero hard deletion of posted financial transactions.</span>
-                    </li>
-                </ul>
+            <div id="htmx-demo-target" class="divide-y divide-slate-100 text-sm">
+                {% if request.user.can_view_due_date_requests %}
+                    <a href="{% url 'fees:due_date_request_list' %}" class="flex items-center justify-between py-2.5 hover:text-indigo-600">
+                        <span class="text-slate-600">Due-date requests</span>
+                        <span class="rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums {% if pending_due_date_count %}bg-amber-50 text-amber-700{% else %}bg-slate-100 text-slate-600{% endif %}">{{ pending_due_date_count }}</span>
+                    </a>
+                {% else %}
+                    <div class="flex items-center justify-between py-2.5">
+                        <span class="text-slate-600">Due-date requests</span>
+                        <span class="rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums {% if pending_due_date_count %}bg-amber-50 text-amber-700{% else %}bg-slate-100 text-slate-600{% endif %}">{{ pending_due_date_count }}</span>
+                    </div>
+                {% endif %}
+                {% if request.user.can_view_refund_requests %}
+                    <a href="{% url 'payments:refund_list' %}" class="flex items-center justify-between py-2.5 hover:text-indigo-600">
+                        <span class="text-slate-600">Refunds</span>
+                        <span class="rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums {% if pending_refund_count %}bg-amber-50 text-amber-700{% else %}bg-slate-100 text-slate-600{% endif %}">{{ pending_refund_count }}</span>
+                    </a>
+                {% else %}
+                    <div class="flex items-center justify-between py-2.5">
+                        <span class="text-slate-600">Refunds</span>
+                        <span class="rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums {% if pending_refund_count %}bg-amber-50 text-amber-700{% else %}bg-slate-100 text-slate-600{% endif %}">{{ pending_refund_count }}</span>
+                    </div>
+                {% endif %}
+                {% if request.user.can_view_reversal_requests %}
+                    <a href="{% url 'payments:reversal_list' %}" class="flex items-center justify-between py-2.5 hover:text-indigo-600">
+                        <span class="text-slate-600">Payment reversals</span>
+                        <span class="rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums {% if pending_reversal_count %}bg-amber-50 text-amber-700{% else %}bg-slate-100 text-slate-600{% endif %}">{{ pending_reversal_count }}</span>
+                    </a>
+                {% else %}
+                    <div class="flex items-center justify-between py-2.5">
+                        <span class="text-slate-600">Payment reversals</span>
+                        <span class="rounded-full px-2 py-0.5 text-xs font-semibold tabular-nums {% if pending_reversal_count %}bg-amber-50 text-amber-700{% else %}bg-slate-100 text-slate-600{% endif %}">{{ pending_reversal_count }}</span>
+                    </div>
+                {% endif %}
             </div>
 
-        </div>
+            <div class="mt-auto pt-4 border-t border-slate-100 text-xs text-slate-500 flex items-center justify-between">
+                <span>Advance credit available</span>
+                <span class="font-medium text-slate-700 tabular-nums">&#8377; {{ available_credit|floatformat:2 }}</span>
+            </div>
+        </section>
 
     </div>
-
 </div>
 {% endblock %}

@@ -1,35 +1,60 @@
 {% extends "base.html" %}
-{% block title %}New Enquiry - GIIMS Student Portal{% endblock %}
+{% block title %}New Admission Enquiry | GIIMS Portal{% endblock %}
 {% block content %}
-<div class="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
-  <h1 class="text-2xl font-semibold text-gray-900 mb-6">New Enquiry (Student + Admission)</h1>
-  <form method="post">
+<div class="mx-auto max-w-4xl space-y-6">
+  <div>
+    <p class="text-xs text-slate-500">
+      <a href="{% url 'admissions:admission_list' %}" class="text-indigo-600 hover:text-indigo-500">Admissions</a>
+      / New Enquiry
+    </p>
+    <h1 class="mt-1 text-2xl font-semibold tracking-tight text-slate-900">New Admission Enquiry</h1>
+    <p class="mt-0.5 text-sm text-slate-500">Create a student record and initial admission enquiry in one step.</p>
+  </div>
+
+  <form method="post" class="space-y-6">
     {% csrf_token %}
-    <div class="bg-white shadow rounded-lg p-6 mb-6">
-      <h2 class="text-lg font-medium text-gray-900 mb-4">Student Details</h2>
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+
+    {% if student_form.non_field_errors or admission_form.non_field_errors %}
+      <div role="alert" class="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800">
+        {% for error in student_form.non_field_errors %}<p>{{ error }}</p>{% endfor %}
+        {% for error in admission_form.non_field_errors %}<p>{{ error }}</p>{% endfor %}
+      </div>
+    {% endif %}
+
+    <section class="ui-card p-6">
+      <h2 class="text-sm font-semibold text-slate-900 mb-4">Student Details</h2>
+      <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
         {% for field in student_form %}
-        <div class="{% if field.name in 'address_line1 address_line2' %}md:col-span-2{% endif %}">
-          <label class="block text-sm font-medium text-gray-700">{{ field.label }}{% if field.field.required %} *{% endif %}</label>
-          {{ field }}
-          {% if field.errors %}<p class="mt-1 text-sm text-red-600">{{ field.errors.0 }}</p>{% endif %}
-        </div>
+          <div class="{% if field.name in 'address_line1 address_line2' %}md:col-span-2{% endif %}">
+            <label for="{{ field.id_for_label }}" class="block text-xs font-medium text-slate-700">
+              {{ field.label }}{% if field.field.required %} <span class="text-rose-600">*</span>{% endif %}
+            </label>
+            <div class="mt-1">{{ field }}</div>
+            {% for error in field.errors %}<p class="mt-1 text-xs font-medium text-rose-600">{{ error }}</p>{% endfor %}
+          </div>
         {% endfor %}
       </div>
-    </div>
-    <div class="bg-white shadow rounded-lg p-6 mb-6">
-      <h2 class="text-lg font-medium text-gray-900 mb-4">Admission Details</h2>
-      <div class="grid grid-cols-1 md:grid-cols-2 gap-4">
+    </section>
+
+    <section class="ui-card p-6">
+      <h2 class="text-sm font-semibold text-slate-900 mb-4">Admission Placement</h2>
+      <div class="grid grid-cols-1 gap-4 md:grid-cols-2">
         {% for field in admission_form %}
-        <div>
-          <label class="block text-sm font-medium text-gray-700">{{ field.label }}{% if field.field.required %} *{% endif %}</label>
-          {{ field }}
-          {% if field.errors %}<p class="mt-1 text-sm text-red-600">{{ field.errors.0 }}</p>{% endif %}
-        </div>
+          <div>
+            <label for="{{ field.id_for_label }}" class="block text-xs font-medium text-slate-700">
+              {{ field.label }}{% if field.field.required %} <span class="text-rose-600">*</span>{% endif %}
+            </label>
+            <div class="mt-1">{{ field }}</div>
+            {% for error in field.errors %}<p class="mt-1 text-xs font-medium text-rose-600">{{ error }}</p>{% endfor %}
+          </div>
         {% endfor %}
       </div>
+    </section>
+
+    <div class="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+      <a href="{% url 'admissions:admission_list' %}" class="ui-btn-secondary">Cancel</a>
+      <button type="submit" class="ui-btn-primary">Create Enquiry</button>
     </div>
-    <button type="submit" class="px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700">Create Enquiry</button>
   </form>
 </div>
 {% endblock %}

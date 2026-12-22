@@ -6,8 +6,8 @@ from decimal import Decimal
 from django.core.exceptions import PermissionDenied
 from django.db.models import Sum
 
+from apps.fees.models import FeePlan
 from apps.fees.selectors import admission_fee_summary, installment_outstanding
-from apps.fees.services import approve_fee_plan, create_fee_plan_version
 from apps.payments.models import (
     AdvanceCredit,
     FinancialAuditEvent,
@@ -39,11 +39,13 @@ class AdvanceCreditTests(PaymentTestBase):
         self.course_one = self.installments[2]
 
     def make_lot(self, amount, *, admission=None):
+        from django.utils import timezone
+
         admission = admission or self.admission
         payment = record_payment(
             admission,
             amount=amount,
-            paid_on=date(2026, 7, 15),
+            paid_on=timezone.localdate(),
             mode="CASH",
             collection_centre=admission.centre,
             actor=self.accounts,
@@ -167,8 +169,13 @@ class AdvanceCreditTests(PaymentTestBase):
 
     def test_application_to_a_superseded_plan_is_rejected(self):
         _, lot = self.make_lot(Decimal("5000.00"))
-        new_version = create_fee_plan_version(self.plan, self.admin)
-        approve_fee_plan(new_version, self.admin)
+        FeePlan.objects.filter(pk=self.plan.pk).update(status=FeePlan.Status.SUPERSEDED)
+        self.make_plan_row(
+            admission=self.admission,
+            version=2,
+            status=FeePlan.Status.APPROVED,
+            supersedes=self.plan,
+        )
 
         with self.assertRaisesMessage(ValueError, "approved fee plan"):
             self.apply_credit(self.course_one, Decimal("1000.00"), "stale-plan")

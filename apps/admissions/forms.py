@@ -161,3 +161,21 @@ class AdmissionEnquiryForm(forms.ModelForm):
                     "batch", "Selected batch does not belong to the chosen academic year."
                 )
         return cleaned
+
+
+class AdmissionEnrollForm(forms.Form):
+    """Choose between the course's default fee plan and a custom student fee plan."""
+
+    FEE_OPTION_DEFAULT = "default"
+    FEE_OPTION_CUSTOM = "custom"
+    FEE_OPTION_CHOICES = (
+        (FEE_OPTION_DEFAULT, "Default — Course fee plan"),
+        (FEE_OPTION_CUSTOM, "Custom — New fee plan for this student"),
+    )
+
+    fee_option = forms.ChoiceField(
+        choices=FEE_OPTION_CHOICES,
+        initial=FEE_OPTION_DEFAULT,
+        widget=forms.RadioSelect,
+        label="Fee plan option",
+    )

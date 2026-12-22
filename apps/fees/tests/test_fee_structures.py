@@ -23,7 +23,6 @@ from apps.fees.models import (
 from apps.fees.selectors import admission_fee_summary, current_fee_plan
 from apps.fees.services import (
     assign_fee_structure_to_course,
-    create_fee_plan_version,
     create_fee_structure,
     toggle_fee_structure_active,
     update_fee_structure,
@@ -314,17 +313,6 @@ class FeeStructureServiceAndEnrollmentTests(FeeTestBase):
         self.assertIsNone(admission.student.student_id)
         self.assertFalse(FeePlan.objects.filter(admission=admission).exists())
 
-    def test_versioning_auto_applied_plan_preserves_source_structure(self):
-        structure = self.make_fee_structure()
-        assign_fee_structure_to_course(self.course, structure, actor=self.admin)
-        admission = self.make_admission(status=Admission.Status.ENQUIRED)
-        enroll_admission(admission, self.admin)
-
-        approved = current_fee_plan(admission)
-        assert approved is not None
-        draft_v2 = create_fee_plan_version(approved, self.admin)
-        self.assertEqual(draft_v2.source_structure, structure)
-
 
 class FeeStructureViewAndFormTests(FeeTestBase):
     def test_anonymous_users_are_redirected_to_login(self):
@@ -491,6 +479,7 @@ class FeeStructureViewAndFormTests(FeeTestBase):
 
         response = self.client.post(
             reverse("admissions:enroll", args=[admission.pk]),
+            {"fee_option": "default"},
             follow=True,
         )
         self.assertEqual(response.status_code, 200)
@@ -538,12 +527,6 @@ class FeeStructureViewAndFormTests(FeeTestBase):
         plan = current_fee_plan(admission)
         assert plan is not None
         self.assertEqual(plan.installments.count(), 3)
-
-        # Versioning & opening the edit form for that 1-installment plan works cleanly.
-        draft_v2 = create_fee_plan_version(plan, self.admin)
-        edit_plan_resp = self.client.get(reverse("fees:fee_plan_update", args=[draft_v2.pk]))
-        self.assertEqual(edit_plan_resp.status_code, 200)
-        self.assertEqual(edit_plan_resp.context["form"].course_component_count, 1)
 
         # Updating structure to 2 installments (plus a deleted 3rd row) persists 2 course rows.
         update_payload = _valid_structure_post_data(

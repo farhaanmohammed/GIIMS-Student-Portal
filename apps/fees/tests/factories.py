@@ -12,7 +12,7 @@ from apps.academics.models import AcademicYear, Batch, Course
 from apps.admissions.models import Admission
 from apps.centres.models import Centre
 from apps.fees.models import FeeInstallment, FeePlan, FeeStructure
-from apps.fees.services import approve_fee_plan, create_draft_fee_plan, create_fee_structure
+from apps.fees.services import create_custom_fee_plan_for_admission, create_fee_structure
 from apps.students.models import Student
 
 User = get_user_model()
@@ -167,7 +167,7 @@ class FeeTestBase(TestCase):
             status=status,
         )
 
-    def make_draft_plan(
+    def make_approved_plan(
         self,
         *,
         admission: Admission | None = None,
@@ -177,7 +177,7 @@ class FeeTestBase(TestCase):
         actor=None,
         notes="",
     ) -> FeePlan:
-        return create_draft_fee_plan(
+        return create_custom_fee_plan_for_admission(
             admission or self.make_admission(),
             course_fee=course_fee,
             gst_rate=gst_rate,
@@ -185,10 +185,6 @@ class FeeTestBase(TestCase):
             actor=actor or self.admin,
             notes=notes,
         )
-
-    def make_approved_plan(self, **kwargs) -> FeePlan:
-        plan = self.make_draft_plan(**kwargs)
-        return approve_fee_plan(plan, kwargs.get("actor") or self.admin)
 
     def make_fee_structure(
         self,

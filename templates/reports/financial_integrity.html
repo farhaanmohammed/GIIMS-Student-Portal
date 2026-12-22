@@ -1,0 +1,303 @@
+{% extends "base.html" %}
+{% block title %}Financial Integrity | GIIMS Portal{% endblock %}
+{% block content %}
+<div class="mx-auto max-w-7xl space-y-6">
+  {% include "components/_reports_tabs.html" %}
+
+  <div class="flex flex-wrap items-start justify-between gap-4">
+    <div>
+      <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Financial Integrity</h1>
+      <p class="mt-0.5 text-sm text-slate-500">
+        Live read-only reconciliation of balance-sheet invariants, centre totals, pending exposure, unapplied advance credit, and receipt/voucher sequences.
+      </p>
+    </div>
+    <p class="text-xs text-slate-500">Checked as of {{ today|date:"d M Y" }}</p>
+  </div>
+
+  <!-- Overall Status Banner -->
+  {% if result.is_balanced %}
+    <div class="rounded-lg border border-emerald-200 bg-emerald-50 px-5 py-4 text-sm text-emerald-900" role="status">
+      <p class="font-semibold">Books Balanced</p>
+      <p class="mt-0.5 text-emerald-800">All {{ result.admissions_checked }} checked admission(s) passed allocation conservation, credit history, cash floor, installment cap, and receipt/voucher checks.</p>
+    </div>
+  {% else %}
+    <div class="rounded-lg border border-rose-200 bg-rose-50 px-5 py-4 text-sm text-rose-900" role="alert">
+      <p class="font-semibold">{{ result.issues|length }} Discrepancy Issue(s) Found</p>
+      <p class="mt-0.5 text-rose-800">Review the discrepancy details below to investigate and reconcile.</p>
+    </div>
+  {% endif %}
+
+  <!-- Top KPI Summary -->
+  <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+    <div class="ui-card p-5">
+      <p class="text-xs font-medium text-slate-500">Admissions Checked</p>
+      <p class="mt-1.5 text-2xl font-semibold text-slate-900 tabular-nums">{{ result.admissions_checked }}</p>
+      <p class="mt-1 text-xs text-slate-500">{{ result.by_centre|length }} accessible centre{{ result.by_centre|length|pluralize }}</p>
+    </div>
+    <div class="ui-card p-5">
+      <p class="text-xs font-medium text-slate-500">Posted Payments (Gross)</p>
+      <p class="mt-1.5 text-2xl font-semibold text-emerald-700 tabular-nums">&#8377; {{ result.total_posted_payments|floatformat:2 }}</p>
+      <p class="mt-1 text-xs text-slate-500">All active receipts</p>
+    </div>
+    <div class="ui-card p-5">
+      <p class="text-xs font-medium text-slate-500">Approved Refunds</p>
+      <p class="mt-1.5 text-2xl font-semibold text-amber-700 tabular-nums">&#8377; {{ result.total_approved_refunds|floatformat:2 }}</p>
+      <p class="mt-1 text-xs text-slate-500 tabular-nums">
+        Credit &#8377; {{ result.total_credit_refund_allocations|floatformat:2 }} &middot; Direct &#8377; {{ result.total_direct_refunds|floatformat:2 }}
+      </p>
+    </div>
+    <div class="ui-card p-5">
+      <p class="text-xs font-medium text-slate-500">Net Cash Retained</p>
+      <p class="mt-1.5 text-2xl font-semibold tabular-nums {% if result.net_cash_retained < 0 %}text-rose-700{% else %}text-indigo-700{% endif %}">&#8377; {{ result.net_cash_retained|floatformat:2 }}</p>
+      <p class="mt-1 text-xs text-slate-500">Gross minus all approved refunds</p>
+    </div>
+  </div>
+
+  <!-- Discrepancy Table (shown only when issues exist) -->
+  {% if result.issues %}
+    <section class="ui-card overflow-hidden" aria-labelledby="issues-heading">
+      <div class="border-b border-slate-100 px-5 py-4">
+        <h2 id="issues-heading" class="text-sm font-semibold text-slate-900">Integrity Discrepancies ({{ result.issues|length }})</h2>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="min-w-full divide-y divide-slate-200 text-sm">
+          <thead>
+            <tr>
+              <th scope="col" class="ui-th">Code</th>
+              <th scope="col" class="ui-th">Centre</th>
+              <th scope="col" class="ui-th">Student</th>
+              <th scope="col" class="ui-th">Detail</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100 bg-white">
+            {% for issue in result.issues %}
+              <tr>
+                <td class="ui-td whitespace-nowrap font-mono text-xs text-rose-700">{{ issue.code }}</td>
+                <td class="ui-td whitespace-nowrap text-slate-600">{{ issue.centre_code }}</td>
+                <td class="ui-td">
+                  <a href="{% url 'reports:student_ledger' issue.admission_id %}" class="font-medium text-indigo-600 hover:text-indigo-500">{{ issue.student_name }}</a>
+                  <span class="block font-mono text-xs text-slate-400">{{ issue.student_id }}</span>
+                </td>
+                <td class="ui-td text-slate-700">{{ issue.message }}</td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  {% endif %}
+
+  <!-- Balance-Sheet Conservation Equation -->
+  <section class="ui-card p-5 space-y-4" aria-labelledby="conservation-heading">
+    <div class="flex flex-wrap items-center justify-between gap-2">
+      <div>
+        <h2 id="conservation-heading" class="text-sm font-semibold text-slate-900">Balance-Sheet Conservation</h2>
+        <p class="mt-0.5 text-xs text-slate-500">
+          Every rupee of posted collections must equal active allocations plus remaining advance credit plus approved credit refunds.
+        </p>
+      </div>
+      {% if result.conservation_variance == 0 %}
+        <span class="ui-badge bg-emerald-50 text-emerald-700 ring-emerald-600/20 tabular-nums">Variance &#8377; 0.00</span>
+      {% else %}
+        <span class="ui-badge bg-rose-50 text-rose-700 ring-rose-600/20 tabular-nums">Variance &#8377; {{ result.conservation_variance|floatformat:2 }}</span>
+      {% endif %}
+    </div>
+
+    <div class="grid grid-cols-1 gap-3 sm:grid-cols-2 lg:grid-cols-5 text-sm">
+      <div class="rounded-lg bg-slate-50 p-3.5">
+        <p class="text-xs text-slate-500">Payment Allocations</p>
+        <p class="mt-1 font-semibold text-slate-900 tabular-nums">&#8377; {{ result.total_payment_allocations|floatformat:2 }}</p>
+      </div>
+      <div class="rounded-lg bg-slate-50 p-3.5">
+        <p class="text-xs text-slate-500">Credit Allocations</p>
+        <p class="mt-1 font-semibold text-slate-900 tabular-nums">&#8377; {{ result.total_credit_allocations|floatformat:2 }}</p>
+      </div>
+      <div class="rounded-lg bg-slate-50 p-3.5">
+        <p class="text-xs text-slate-500">Remaining Credit ({{ result.active_credit_lot_count }} lot{{ result.active_credit_lot_count|pluralize }})</p>
+        <p class="mt-1 font-semibold text-indigo-700 tabular-nums">&#8377; {{ result.total_remaining_credit|floatformat:2 }}</p>
+      </div>
+      <div class="rounded-lg bg-slate-50 p-3.5">
+        <p class="text-xs text-slate-500">Credit Refunds (Approved)</p>
+        <p class="mt-1 font-semibold text-amber-700 tabular-nums">&#8377; {{ result.total_credit_refund_allocations|floatformat:2 }}</p>
+      </div>
+      <div class="rounded-lg border border-slate-200 bg-white p-3.5">
+        <p class="text-xs text-slate-500">Total Accounted</p>
+        <p class="mt-1 font-semibold tabular-nums {% if result.conservation_variance == 0 %}text-emerald-700{% else %}text-rose-700{% endif %}">&#8377; {{ result.total_accounted_funds|floatformat:2 }}</p>
+      </div>
+    </div>
+
+    <p class="text-xs text-slate-500 tabular-nums">
+      Approved direct fee refunds (&#8377; {{ result.total_direct_refunds|floatformat:2 }}) are tracked separately so original receipts and installment allocations remain intact; Net Cash Retained = Posted Payments &minus; Credit Refunds &minus; Direct Refunds = <strong>&#8377; {{ result.net_cash_retained|floatformat:2 }}</strong>.
+    </p>
+  </section>
+
+  <!-- Integrity Checks Checklist -->
+  <section class="ui-card p-5" aria-labelledby="checks-heading">
+    <h2 id="checks-heading" class="text-sm font-semibold text-slate-900 mb-3">Invariant Checks Summary</h2>
+    <div class="grid grid-cols-1 gap-3 md:grid-cols-2 lg:grid-cols-3">
+      {% for check in result.check_summary %}
+        <div class="rounded-lg border {% if check.passed %}border-slate-200 bg-white{% else %}border-rose-200 bg-rose-50/40{% endif %} p-3.5">
+          <div class="flex items-start justify-between gap-2">
+            <p class="text-sm font-medium text-slate-900">{{ check.label }}</p>
+            {% if check.passed %}
+              <span class="ui-badge shrink-0 bg-emerald-50 text-emerald-700 ring-emerald-600/20">Passed</span>
+            {% else %}
+              <span class="ui-badge shrink-0 bg-rose-50 text-rose-700 ring-rose-600/20">{{ check.issue_count }} issue{{ check.issue_count|pluralize }}</span>
+            {% endif %}
+          </div>
+          <p class="mt-1.5 text-xs leading-relaxed text-slate-500">{{ check.description }}</p>
+        </div>
+      {% endfor %}
+    </div>
+  </section>
+
+  <!-- Per-Centre Reconciliation Table -->
+  <section class="ui-card overflow-hidden" aria-labelledby="centre-recon-heading">
+    <div class="border-b border-slate-100 px-5 py-4">
+      <h2 id="centre-recon-heading" class="text-sm font-semibold text-slate-900">Per-Centre Reconciliation</h2>
+      <p class="mt-0.5 text-xs text-slate-500">Grouped by admission centre across your accessible scope.</p>
+    </div>
+    <div class="overflow-x-auto">
+      <table class="min-w-full divide-y divide-slate-200 text-sm">
+        <thead>
+          <tr>
+            <th scope="col" class="ui-th">Centre</th>
+            <th scope="col" class="ui-th text-right">Admissions</th>
+            <th scope="col" class="ui-th text-right">Gross Posted</th>
+            <th scope="col" class="ui-th text-right">Allocated</th>
+            <th scope="col" class="ui-th text-right">Remaining Credit</th>
+            <th scope="col" class="ui-th text-right">Refunds</th>
+            <th scope="col" class="ui-th text-right">Net Retained</th>
+            <th scope="col" class="ui-th">Status</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100 bg-white">
+          {% for row in result.by_centre %}
+            <tr class="hover:bg-slate-50/60">
+              <td class="ui-td font-medium text-slate-900">{{ row.centre_code }} &mdash; {{ row.centre_name }}</td>
+              <td class="ui-td text-right tabular-nums text-slate-600">{{ row.admissions_checked }}</td>
+              <td class="ui-td text-right tabular-nums font-medium text-emerald-700">&#8377; {{ row.posted_payments|floatformat:2 }}</td>
+              <td class="ui-td text-right tabular-nums text-slate-700">&#8377; {{ row.allocated_to_fees|floatformat:2 }}</td>
+              <td class="ui-td text-right tabular-nums text-indigo-700">&#8377; {{ row.remaining_credit|floatformat:2 }}</td>
+              <td class="ui-td text-right tabular-nums text-amber-700">&#8377; {{ row.approved_refunds|floatformat:2 }}</td>
+              <td class="ui-td text-right tabular-nums font-semibold {% if row.net_cash_retained < 0 %}text-rose-700{% else %}text-slate-900{% endif %}">&#8377; {{ row.net_cash_retained|floatformat:2 }}</td>
+              <td class="ui-td whitespace-nowrap">
+                {% if row.is_balanced %}
+                  <span class="ui-badge bg-emerald-50 text-emerald-700 ring-emerald-600/20">Balanced</span>
+                {% else %}
+                  <span class="ui-badge bg-rose-50 text-rose-700 ring-rose-600/20">{{ row.issue_count }} issue{{ row.issue_count|pluralize }}</span>
+                {% endif %}
+              </td>
+            </tr>
+          {% empty %}
+            <tr>
+              <td colspan="8" class="px-6 py-8 text-center text-sm text-slate-500">No accessible centres found.</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <!-- Pending Exposure & Unapplied Credit Watchlist -->
+  <div class="grid grid-cols-1 gap-6 lg:grid-cols-2">
+    <section class="ui-card overflow-hidden" aria-labelledby="exposure-heading">
+      <div class="border-b border-slate-100 px-5 py-4">
+        <h2 id="exposure-heading" class="text-sm font-semibold text-slate-900">Pending Approval Exposure</h2>
+        <p class="mt-0.5 text-xs text-slate-500">Unapproved financial requests awaiting review across your centres.</p>
+      </div>
+      <div class="divide-y divide-slate-100 text-sm">
+        <a href="{% url 'payments:refund_list' %}" class="flex items-center justify-between gap-4 px-5 py-3.5 hover:bg-slate-50/70 transition-colors">
+          <div>
+            <p class="font-medium text-slate-900">Pending Refunds</p>
+            <p class="text-xs text-slate-500">{{ result.pending_refund_count }} request{{ result.pending_refund_count|pluralize }} reserving refundable balance</p>
+          </div>
+          <span class="font-semibold tabular-nums {% if result.pending_refund_total > 0 %}text-amber-700{% else %}text-slate-500{% endif %}">&#8377; {{ result.pending_refund_total|floatformat:2 }}</span>
+        </a>
+        <a href="{% url 'payments:reversal_list' %}" class="flex items-center justify-between gap-4 px-5 py-3.5 hover:bg-slate-50/70 transition-colors">
+          <div>
+            <p class="font-medium text-slate-900">Pending Payment Reversals</p>
+            <p class="text-xs text-slate-500">{{ result.pending_reversal_count }} request{{ result.pending_reversal_count|pluralize }} awaiting decision</p>
+          </div>
+          <span class="font-semibold tabular-nums {% if result.pending_reversal_total > 0 %}text-rose-700{% else %}text-slate-500{% endif %}">&#8377; {{ result.pending_reversal_total|floatformat:2 }}</span>
+        </a>
+        <a href="{% url 'fees:due_date_request_list' %}" class="flex items-center justify-between gap-4 px-5 py-3.5 hover:bg-slate-50/70 transition-colors">
+          <div>
+            <p class="font-medium text-slate-900">Pending Due-Date Requests</p>
+            <p class="text-xs text-slate-500">Schedule revision requests awaiting approval</p>
+          </div>
+          <span class="rounded-full px-2.5 py-0.5 text-xs font-semibold tabular-nums {% if result.pending_due_date_count %}bg-amber-50 text-amber-700{% else %}bg-slate-100 text-slate-600{% endif %}">{{ result.pending_due_date_count }}</span>
+        </a>
+      </div>
+    </section>
+
+    <section class="ui-card overflow-hidden" aria-labelledby="credit-watchlist-heading">
+      <div class="border-b border-slate-100 px-5 py-4">
+        <h2 id="credit-watchlist-heading" class="text-sm font-semibold text-slate-900">Unapplied Credit Ready to Apply</h2>
+        <p class="mt-0.5 text-xs text-slate-500">Enrolled students holding active advance credit while also having unpaid installments.</p>
+      </div>
+      <div class="divide-y divide-slate-100">
+        {% for item in result.ready_credit_admissions|slice:":10" %}
+          <div class="flex flex-wrap items-center justify-between gap-3 px-5 py-3.5 hover:bg-slate-50/60">
+            <div class="min-w-0">
+              <p class="truncate text-sm font-medium text-slate-900">
+                <a href="{% url 'reports:student_ledger' item.admission_id %}" class="hover:text-indigo-600">{{ item.student_name }}</a>
+                <span class="ml-1.5 font-mono text-xs text-slate-400">{{ item.student_id }}</span>
+              </p>
+              <p class="mt-0.5 text-xs text-slate-500 tabular-nums">
+                {{ item.centre_code }} &middot; Outstanding &#8377; {{ item.total_outstanding|floatformat:2 }}
+              </p>
+            </div>
+            <div class="flex shrink-0 items-center gap-3">
+              <span class="text-sm font-semibold text-indigo-700 tabular-nums">&#8377; {{ item.available_credit|floatformat:2 }}</span>
+              <a href="{% url 'payments:credit_apply' %}?admission={{ item.admission_id }}" class="text-xs font-medium text-indigo-600 hover:text-indigo-500">Apply</a>
+            </div>
+          </div>
+        {% empty %}
+          <div class="px-5 py-10 text-center text-sm text-slate-500">
+            No enrolled students have unapplied advance credit with open installments.
+          </div>
+        {% endfor %}
+      </div>
+    </section>
+  </div>
+
+  <!-- Receipt & Refund Voucher Sequence Continuity -->
+  <section class="ui-card overflow-hidden" aria-labelledby="sequences-heading">
+    <div class="border-b border-slate-100 px-5 py-4">
+      <h2 id="sequences-heading" class="text-sm font-semibold text-slate-900">Receipt &amp; Refund Voucher Sequences</h2>
+      <p class="mt-0.5 text-xs text-slate-500">Latest monotonic counters issued per centre and Indian financial year (auto-resets each 1 April).</p>
+    </div>
+    <div class="overflow-x-auto">
+      <table class="min-w-full divide-y divide-slate-200 text-sm">
+        <thead>
+          <tr>
+            <th scope="col" class="ui-th">Financial Year</th>
+            <th scope="col" class="ui-th">Centre</th>
+            <th scope="col" class="ui-th">Latest Receipt Number</th>
+            <th scope="col" class="ui-th text-right">Receipts Issued</th>
+            <th scope="col" class="ui-th">Latest Refund Voucher</th>
+            <th scope="col" class="ui-th text-right">Vouchers Issued</th>
+          </tr>
+        </thead>
+        <tbody class="divide-y divide-slate-100 bg-white">
+          {% for seq in result.sequences %}
+            <tr class="hover:bg-slate-50/60">
+              <td class="ui-td font-mono text-xs font-medium text-slate-900">{{ seq.financial_year }}</td>
+              <td class="ui-td text-slate-700">{{ seq.centre_code }} &mdash; {{ seq.centre_name }}</td>
+              <td class="ui-td font-mono text-xs text-slate-700">{% if seq.last_receipt_number %}{{ seq.last_receipt_number }}{% else %}&mdash;{% endif %}</td>
+              <td class="ui-td text-right tabular-nums text-slate-700">{{ seq.last_receipt_sequence }}</td>
+              <td class="ui-td font-mono text-xs text-indigo-700">{% if seq.last_voucher_number %}{{ seq.last_voucher_number }}{% else %}&mdash;{% endif %}</td>
+              <td class="ui-td text-right tabular-nums text-slate-700">{{ seq.last_voucher_sequence }}</td>
+            </tr>
+          {% empty %}
+            <tr>
+              <td colspan="6" class="px-6 py-8 text-center text-sm text-slate-500">No receipt or refund voucher sequences have been issued yet.</td>
+            </tr>
+          {% endfor %}
+        </tbody>
+      </table>
+    </div>
+  </section>
+</div>
+{% endblock %}

@@ -12,11 +12,15 @@ with Django, PostgreSQL, HTMX, and Alpine.js.
     course, and batch masters are available at `/academics/`
     (`ADMIN` and `MANAGEMENT` can create, edit, and toggle them; all
     authenticated roles can view them).
--   Create reusable course fee structures with configurable installments (1 default + add/remove) under `/fees/structures/` (`ADMIN`/`MANAGEMENT`), assign an active fee structure to each course, and automatically snapshot it into an approved student `FeePlan` upon enrollment (blocking enrollment when a course has no active fee structure, while preserving existing students' snapshotted plans if course structures change later).
--   Manage admission-specific fee plans, versions, and installment schedules under `/fees/plans/`.
+-   Create reusable course fee structures with configurable installments (1 default + add/remove) under `/fees/structures/` (`ADMIN`/`MANAGEMENT`) and assign an active fee structure to each course.
+-   During student enrollment (`/admissions/<pk>/enroll/`), choose between two fee plan options:
+    1.  **Default — Course Fee Plan:** snapshots the course's active `FeeStructure` into an immediately approved student `FeePlan` (preserving existing students' plans if the course structure changes later).
+    2.  **Custom — New Fee Plan for This Student:** creates an immediately approved, student-tailored `FeePlan` with the same fields and dynamic installment schedule (`course_fee`, `gst_rate`, `notes`, stage-based charges, and 1+ dated course installments).
+-   View assigned student fee plans (with course-default vs. custom filters) and manage installment due-date revisions and requests under `/fees/plans/` and `/fees/due-date-requests/`. Standalone manual fee-plan drafting, post-enrollment versioning, and fee-plan reassignment routes have been removed.
+-   Delegate centre-scoped approval rights to individual staff accounts in Django Admin via per-user checkboxes (`can_approve_due_dates`, `can_approve_refunds`, `can_approve_reversals`) under **Institutional Access & Roles**.
 -   Record payments and generate traceable, printable HTML and PDF receipts.
 -   Show student fee ledgers and calculate outstanding/overdue amounts as of any chosen date.
--   Provide student/admission register, outstanding, overdue, collection, adjustment, and financial audit trail reports with CSV and PDF exports under `/reports/`.
+-   Provide student/admission register, outstanding, overdue, due-date reminders (`/reports/reminders/` and Dashboard widget), collection, adjustment, and financial audit trail reports with CSV and PDF exports under `/reports/`.
 -   Enforce role-based and centre-level access across every page, HTMX endpoint, receipt download, and export.
 -   Maintain append-only audit history for sensitive financial changes and receipt reprints.
 

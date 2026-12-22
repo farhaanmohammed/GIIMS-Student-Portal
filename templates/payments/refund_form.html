@@ -1,144 +1,199 @@
 {% extends "base.html" %}
 {% block title %}Request Refund - {{ admission.student.get_full_name }} - GIIMS Student Portal{% endblock %}
 {% block content %}
-<div class="max-w-5xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
-  <div class="mb-6">
-    <p class="text-sm text-gray-500">
-      <a href="{% url 'payments:payment_list' %}" class="text-indigo-600 hover:text-indigo-900">Payments</a>
+<div class="max-w-5xl mx-auto space-y-6" x-data="{ refundSource: '{{ selected_source }}' }">
+  <div>
+    <p class="text-xs text-slate-500">
+      <a href="{% url 'payments:payment_list' %}" class="text-indigo-600 hover:text-indigo-500">Payments</a>
       /
-      <a href="{% url 'admissions:admission_detail' admission.pk %}" class="text-indigo-600 hover:text-indigo-900">{{ admission.student.get_full_name }}</a>
+      <a href="{% url 'admissions:admission_detail' admission.pk %}" class="text-indigo-600 hover:text-indigo-500">{{ admission.student.get_full_name }}</a>
+      {% if source_payment %}
+        / <a href="{% url 'payments:payment_detail' source_payment.pk %}" class="text-indigo-600 hover:text-indigo-500">{{ source_payment.receipt.number|default:"Payment" }}</a>
+      {% endif %}
     </p>
-    <h1 class="mt-1 text-2xl font-semibold text-gray-900">Request refund</h1>
-    <p class="mt-1 text-sm text-gray-500">
-      {{ admission.student.get_full_name }} |
-      {{ admission.student.student_id|default:"No student ID" }} |
-      {{ admission.course.code }} / {{ admission.batch.code }} |
-      {{ admission.centre.code }}
+    <h1 class="mt-1 text-2xl font-semibold tracking-tight text-slate-900">Request Refund</h1>
+    <p class="mt-0.5 text-sm text-slate-500">
+      {{ admission.student.get_full_name }}
+      &middot; <span class="font-mono text-xs">{{ admission.student.student_id|default:"No student ID" }}</span>
+      &middot; {{ admission.course.code }} / {{ admission.batch.code }}
+      &middot; {{ admission.centre.code }}
     </p>
   </div>
 
-  {% if messages %}
-    <div class="mb-4 space-y-2">
-      {% for message in messages %}
-        <div class="rounded-md px-4 py-3 text-sm {% if message.tags == 'error' %}bg-red-50 text-red-800 border border-red-200{% else %}bg-green-50 text-green-800 border border-green-200{% endif %}">{{ message }}</div>
-      {% endfor %}
-    </div>
-  {% endif %}
-
-  <div class="rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900 mb-6" role="note">
-    A refund request does not reduce credit immediately. An ADMIN or MANAGEMENT user must approve it before any money is released. Payments and receipts are never altered or deleted.
+  <div class="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-900" role="note">
+    A refund request does not deduct credit or finalize immediately. An authorised approver must approve it first. Original payments, receipts, and installment allocations are never altered or deleted.
   </div>
 
-  <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
-    <div class="bg-white shadow rounded-lg p-6">
-      <p class="text-sm text-gray-500">Available credit</p>
-      <p class="mt-1 text-lg font-semibold {% if credit_available %}text-indigo-700{% else %}text-gray-900{% endif %}">{{ credit_available|floatformat:2 }}</p>
+  <div class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-4">
+    <div class="ui-card p-5">
+      <p class="text-xs font-medium text-slate-500">Net refundable (paid &minus; refunded)</p>
+      <p class="mt-1.5 text-lg font-semibold tabular-nums {% if net_refundable %}text-indigo-700{% else %}text-slate-900{% endif %}">&#8377; {{ net_refundable|floatformat:2 }}</p>
+      {% if pending_refunded > 0 %}
+        <p class="mt-1 text-xs text-amber-700 tabular-nums">Pending: &#8377; {{ pending_refunded|floatformat:2 }}</p>
+      {% endif %}
     </div>
-    <div class="bg-white shadow rounded-lg p-6">
-      <p class="text-sm text-gray-500">Total billed</p>
-      <p class="mt-1 text-lg font-semibold text-gray-900">{{ summary.total_billed|floatformat:2 }}</p>
+    <div class="ui-card p-5">
+      <p class="text-xs font-medium text-slate-500">Available advance credit</p>
+      <p class="mt-1.5 text-lg font-semibold tabular-nums {% if credit_available %}text-emerald-700{% else %}text-slate-900{% endif %}">&#8377; {{ credit_available|floatformat:2 }}</p>
     </div>
-    <div class="bg-white shadow rounded-lg p-6">
-      <p class="text-sm text-gray-500">Total paid</p>
-      <p class="mt-1 text-lg font-semibold text-gray-900">{{ summary.total_paid|floatformat:2 }}</p>
+    <div class="ui-card p-5">
+      <p class="text-xs font-medium text-slate-500">Total collected (posted)</p>
+      <p class="mt-1.5 text-lg font-semibold tabular-nums text-slate-900">&#8377; {{ total_collected|floatformat:2 }}</p>
     </div>
-    <div class="bg-white shadow rounded-lg p-6">
-      <p class="text-sm text-gray-500">Outstanding</p>
-      <p class="mt-1 text-lg font-semibold text-gray-900">{{ summary.total_outstanding|floatformat:2 }}</p>
+    <div class="ui-card p-5">
+      <p class="text-xs font-medium text-slate-500">Already refunded</p>
+      <p class="mt-1.5 text-lg font-semibold tabular-nums text-slate-900">&#8377; {{ approved_refunded|floatformat:2 }}</p>
     </div>
   </div>
-
-  <section class="bg-white shadow rounded-lg overflow-hidden mb-6" aria-labelledby="refund-lots-heading">
-    <div class="px-6 py-4 border-b border-gray-200">
-      <h2 id="refund-lots-heading" class="text-lg font-medium text-gray-900">Refundable credit lots</h2>
-      <p class="mt-1 text-xs text-gray-500">Only active lots with a remaining balance can fund a refund.</p>
-    </div>
-    <div class="overflow-x-auto">
-      <table class="min-w-full divide-y divide-gray-200">
-        <thead class="bg-gray-50">
-          <tr>
-            <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Lot</th>
-            <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Source</th>
-            <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Original payment</th>
-            <th scope="col" class="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Original</th>
-            <th scope="col" class="px-4 py-3 text-right text-xs font-medium text-gray-500 uppercase tracking-wider">Remaining</th>
-            <th scope="col" class="px-4 py-3 text-left text-xs font-medium text-gray-500 uppercase tracking-wider">Status</th>
-          </tr>
-        </thead>
-        <tbody class="bg-white divide-y divide-gray-200">
-          {% for lot in lots %}
-            <tr>
-              <td class="px-4 py-4 whitespace-nowrap text-sm font-medium text-gray-900">#{{ lot.pk }}</td>
-              <td class="px-4 py-4 whitespace-nowrap text-sm text-gray-500">{{ lot.get_source_type_display }}</td>
-              <td class="px-4 py-4 whitespace-nowrap text-sm text-gray-500">
-                {% if lot.source_payment %}
-                  {% if lot.source_payment.receipt %}
-                    <a href="{% url 'payments:payment_detail' lot.source_payment_id %}" class="text-indigo-600 hover:text-indigo-900">{{ lot.source_payment.receipt.number }}</a>
-                  {% else %}
-                    <a href="{% url 'payments:payment_detail' lot.source_payment_id %}" class="text-indigo-600 hover:text-indigo-900">Payment #{{ lot.source_payment_id }}</a>
-                  {% endif %}
-                {% else %}
-                  &mdash;
-                {% endif %}
-              </td>
-              <td class="px-4 py-4 whitespace-nowrap text-right text-sm text-gray-900">{{ lot.original_amount|floatformat:2 }}</td>
-              <td class="px-4 py-4 whitespace-nowrap text-right text-sm font-medium text-gray-900">{{ lot.remaining_amount|floatformat:2 }}</td>
-              <td class="px-4 py-4 whitespace-nowrap">
-                <span class="px-2 py-1 text-xs rounded-full {% if lot.status == 'ACTIVE' %}bg-green-100 text-green-800{% elif lot.status == 'DEPLETED' %}bg-gray-100 text-gray-800{% else %}bg-red-100 text-red-800{% endif %}">
-                  {{ lot.get_status_display }}
-                </span>
-              </td>
-            </tr>
-          {% empty %}
-            <tr>
-              <td colspan="6" class="px-4 py-6 text-center text-sm text-gray-500">No credit lots are available for a refund.</td>
-            </tr>
-          {% endfor %}
-        </tbody>
-      </table>
-    </div>
-  </section>
 
   <form method="post"
-        action="{% url 'payments:refund_request' %}?admission={{ admission.pk }}"
-        class="bg-white shadow rounded-lg p-6 space-y-4">
+        action="{% url 'payments:refund_request' %}?admission={{ admission.pk }}{% if source_payment %}&amp;payment={{ source_payment.pk }}{% endif %}"
+        class="ui-card p-6 space-y-5">
     {% csrf_token %}
     {{ form.request_key }}
+    {% if source_payment %}
+      <input type="hidden" name="payment" value="{{ source_payment.pk }}">
+    {% endif %}
+
     {% if form.non_field_errors %}
-      <div class="rounded-md border border-red-200 bg-red-50 px-4 py-3 text-sm text-red-800" role="alert">
+      <div class="rounded-lg border border-rose-200 bg-rose-50 px-4 py-3 text-sm text-rose-800" role="alert">
         {{ form.non_field_errors }}
       </div>
     {% endif %}
-    <div>
-      <label for="{{ form.credit.id_for_label }}" class="block text-sm font-medium text-gray-700">{{ form.credit.label }}</label>
-      {{ form.credit }}
-      {% if form.credit.errors %}<p class="mt-1 text-sm text-red-700">{{ form.credit.errors }}</p>{% endif %}
+
+    <!-- Refund Source Option Cards -->
+    <fieldset>
+      <legend class="text-xs font-semibold uppercase tracking-wider text-slate-700 mb-2">Refund Source</legend>
+      <div class="grid grid-cols-1 gap-3 sm:grid-cols-2">
+        <label class="relative flex flex-col gap-1 rounded-xl border p-4 transition-colors {% if requestable_direct %}cursor-pointer{% else %}cursor-not-allowed opacity-60 bg-slate-50{% endif %}"
+               :class="refundSource === 'direct' ? 'border-indigo-600 bg-indigo-50/40 ring-1 ring-indigo-600' : 'border-slate-200 hover:border-slate-300 bg-white'">
+          <div class="flex items-start gap-3">
+            <input type="radio"
+                   name="refund_source"
+                   value="direct"
+                   x-model="refundSource"
+                   {% if selected_source == 'direct' %}checked{% endif %}
+                   {% if not requestable_direct %}disabled{% endif %}
+                   class="mt-0.5 h-4 w-4 border-slate-300 text-indigo-600 focus:ring-indigo-600">
+            <div class="min-w-0">
+              <span class="block text-sm font-semibold text-slate-900">Direct fee refund</span>
+              <span class="mt-0.5 block text-xs text-slate-600">
+                {% if credit_available %}
+                  Refund or apply active advance credit (&#8377; {{ credit_available|floatformat:2 }}) before requesting a direct fee refund.
+                {% else %}
+                  Refund against collected fees (e.g., course discontinuation or other approved reason) up to &#8377; {{ requestable_direct|floatformat:2 }}. Receipts and installments stay intact.
+                {% endif %}
+              </span>
+            </div>
+          </div>
+        </label>
+
+        <label class="relative flex flex-col gap-1 rounded-xl border p-4 transition-colors {% if has_credit_lots %}cursor-pointer{% else %}cursor-not-allowed opacity-60 bg-slate-50{% endif %}"
+               :class="refundSource === 'credit' ? 'border-indigo-600 bg-indigo-50/40 ring-1 ring-indigo-600' : 'border-slate-200 hover:border-slate-300 bg-white'">
+          <div class="flex items-start gap-3">
+            <input type="radio"
+                   name="refund_source"
+                   value="credit"
+                   x-model="refundSource"
+                   {% if selected_source == 'credit' %}checked{% endif %}
+                   {% if not has_credit_lots %}disabled{% endif %}
+                   class="mt-0.5 h-4 w-4 border-slate-300 text-indigo-600 focus:ring-indigo-600">
+            <div class="min-w-0">
+              <span class="block text-sm font-semibold text-slate-900">Advance credit lot</span>
+              <span class="mt-0.5 block text-xs text-slate-600">
+                {% if has_credit_lots %}
+                  Draw from an active unallocated advance-credit lot (available &#8377; {{ credit_available|floatformat:2 }}).
+                {% else %}
+                  No active advance-credit lots available on this admission.
+                {% endif %}
+              </span>
+            </div>
+          </div>
+        </label>
+      </div>
+    </fieldset>
+
+    <div x-show="refundSource === 'credit'" style="display: none;">
+      <fieldset :disabled="refundSource !== 'credit'">
+        <label for="{{ form.credit.id_for_label }}" class="block text-xs font-semibold uppercase tracking-wider text-slate-700">{{ form.credit.label }}</label>
+        <div class="mt-1.5">{{ form.credit }}</div>
+        {% if form.credit.errors %}<p class="mt-1 text-xs font-medium text-rose-600">{{ form.credit.errors }}</p>{% endif %}
+      </fieldset>
     </div>
-    <div class="grid grid-cols-1 sm:grid-cols-2 gap-4">
+
+    <div class="grid grid-cols-1 gap-4 sm:grid-cols-2">
       <div>
-        <label for="{{ form.amount.id_for_label }}" class="block text-sm font-medium text-gray-700">{{ form.amount.label }}</label>
-        {{ form.amount }}
-        <p class="mt-1 text-xs text-gray-500">Available: {{ credit_available|floatformat:2 }}</p>
-        {% if form.amount.errors %}<p class="mt-1 text-sm text-red-700">{{ form.amount.errors }}</p>{% endif %}
+        <label for="{{ form.amount.id_for_label }}" class="block text-xs font-semibold uppercase tracking-wider text-slate-700">{{ form.amount.label }}</label>
+        <div class="mt-1.5">{{ form.amount }}</div>
+        <p class="mt-1 text-xs text-slate-500" x-show="refundSource === 'credit'">Available credit: &#8377; {{ credit_available|floatformat:2 }}</p>
+        <p class="mt-1 text-xs text-slate-500" x-show="refundSource === 'direct'">Eligible direct refund: &#8377; {{ requestable_direct|floatformat:2 }}</p>
+        {% if form.amount.errors %}<p class="mt-1 text-xs font-medium text-rose-600">{{ form.amount.errors }}</p>{% endif %}
       </div>
       <div>
-        <label for="{{ form.mode.id_for_label }}" class="block text-sm font-medium text-gray-700">{{ form.mode.label }}</label>
-        {{ form.mode }}
-        {% if form.mode.errors %}<p class="mt-1 text-sm text-red-700">{{ form.mode.errors }}</p>{% endif %}
+        <label for="{{ form.mode.id_for_label }}" class="block text-xs font-semibold uppercase tracking-wider text-slate-700">{{ form.mode.label }}</label>
+        <div class="mt-1.5">{{ form.mode }}</div>
+        {% if form.mode.errors %}<p class="mt-1 text-xs font-medium text-rose-600">{{ form.mode.errors }}</p>{% endif %}
       </div>
     </div>
+
     <div>
-      <label for="{{ form.reason.id_for_label }}" class="block text-sm font-medium text-gray-700">{{ form.reason.label }}</label>
-      {{ form.reason }}
-      <p class="mt-1 text-xs text-gray-500">At least 10 characters. Stored permanently in the audit trail.</p>
-      {% if form.reason.errors %}<p class="mt-1 text-sm text-red-700">{{ form.reason.errors }}</p>{% endif %}
+      <label for="{{ form.reason.id_for_label }}" class="block text-xs font-semibold uppercase tracking-wider text-slate-700">{{ form.reason.label }}</label>
+      <div class="mt-1.5">{{ form.reason }}</div>
+      <p class="mt-1 text-xs text-slate-500">At least 10 characters. Stored permanently in the audit trail.</p>
+      {% if form.reason.errors %}<p class="mt-1 text-xs font-medium text-rose-600">{{ form.reason.errors }}</p>{% endif %}
     </div>
-    <div class="flex flex-wrap justify-end gap-3">
-      <a href="{% url 'admissions:admission_detail' admission.pk %}" class="px-4 py-2 border rounded-md text-gray-700 hover:bg-gray-50">Cancel</a>
-      <button type="submit" class="px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700" hx-disabled-elt="this">
+
+    <div class="flex flex-col-reverse gap-3 sm:flex-row sm:justify-end">
+      <a href="{% if source_payment %}{% url 'payments:payment_detail' source_payment.pk %}{% else %}{% url 'admissions:admission_detail' admission.pk %}{% endif %}" class="ui-btn-secondary">Cancel</a>
+      <button type="submit" class="ui-btn-primary" hx-disabled-elt="this">
         Submit refund request
       </button>
     </div>
   </form>
+
+  {% if lots %}
+    <section class="ui-card overflow-hidden" aria-labelledby="refund-lots-heading">
+      <div class="px-5 py-4 border-b border-slate-100">
+        <h2 id="refund-lots-heading" class="text-sm font-semibold text-slate-900">Advance credit lots</h2>
+        <p class="mt-0.5 text-xs text-slate-500">Only active lots with a remaining balance can fund an advance-credit refund.</p>
+      </div>
+      <div class="overflow-x-auto">
+        <table class="min-w-full divide-y divide-slate-200 text-sm">
+          <thead>
+            <tr>
+              <th scope="col" class="ui-th">Lot</th>
+              <th scope="col" class="ui-th">Source</th>
+              <th scope="col" class="ui-th">Original payment</th>
+              <th scope="col" class="ui-th text-right">Original</th>
+              <th scope="col" class="ui-th text-right">Remaining</th>
+              <th scope="col" class="ui-th">Status</th>
+            </tr>
+          </thead>
+          <tbody class="divide-y divide-slate-100 bg-white">
+            {% for lot in lots %}
+              <tr>
+                <td class="ui-td whitespace-nowrap font-mono text-xs text-slate-900">#{{ lot.pk }}</td>
+                <td class="ui-td whitespace-nowrap text-slate-600">{{ lot.get_source_type_display }}</td>
+                <td class="ui-td whitespace-nowrap text-slate-600">
+                  {% if lot.source_payment %}
+                    <a href="{% url 'payments:payment_detail' lot.source_payment_id %}" class="font-mono text-xs text-indigo-600 hover:text-indigo-500">{{ lot.source_payment.receipt.number|default:"Payment" }}</a>
+                  {% else %}
+                    &mdash;
+                  {% endif %}
+                </td>
+                <td class="ui-td whitespace-nowrap text-right tabular-nums text-slate-900">{{ lot.original_amount|floatformat:2 }}</td>
+                <td class="ui-td whitespace-nowrap text-right tabular-nums font-medium text-slate-900">{{ lot.remaining_amount|floatformat:2 }}</td>
+                <td class="ui-td whitespace-nowrap">
+                  <span class="ui-badge {% if lot.status == 'ACTIVE' %}bg-emerald-50 text-emerald-700 ring-emerald-600/20{% elif lot.status == 'DEPLETED' %}bg-slate-100 text-slate-700 ring-slate-500/20{% else %}bg-rose-50 text-rose-700 ring-rose-600/20{% endif %}">
+                    {{ lot.get_status_display }}
+                  </span>
+                </td>
+              </tr>
+            {% endfor %}
+          </tbody>
+        </table>
+      </div>
+    </section>
+  {% endif %}
 </div>
 {% endblock %}

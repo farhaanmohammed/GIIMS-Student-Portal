@@ -35,11 +35,13 @@ from apps.core.exporters import (
 from apps.core.permissions import role_required
 from apps.fees.models import InstallmentDueDateRevision
 from apps.payments.models import FinancialAuditEvent, Payment, PaymentMode
+from apps.payments.reconciliation import run_financial_integrity_audit
 from apps.reports.selectors import (
     admissions_register_queryset,
     audit_events_queryset,
     build_adjustments_report,
     build_collection_report,
+    build_due_date_reminders,
     build_outstanding_report,
     build_overdue_installments_report,
     build_student_ledger,
@@ -51,6 +53,13 @@ User = get_user_model()
 PAGE_SIZE = 25
 LEDGER_AND_REGISTER_ROLES = ("ADMIN", "MANAGEMENT", "ACCOUNTS", "ADMISSIONS")
 FINANCIAL_REPORT_ROLES = ("ADMIN", "MANAGEMENT", "ACCOUNTS")
+INTEGRITY_ROLES = ("ADMIN", "MANAGEMENT")
+REMINDER_WINDOW_CHOICES = (7, 15, 30, 60)
+REMINDER_BUCKET_CHOICES = (
+    ("OVERDUE", "Overdue"),
+    ("DUE_TODAY", "Due Today"),
+    ("UPCOMING", "Upcoming"),
+)
 
 
 def _can_access_financial_reports(user) -> bool:
@@ -135,6 +144,10 @@ class ReportsHubView(LoginRequiredMixin, RoleRequiredViewMixin, View):
             self.template_name,
             {
                 "can_access_financial_reports": _can_access_financial_reports(request.user),
+                "can_manage_integrity": bool(
+                    request.user.is_superuser
+                    or getattr(request.user, "role", None) in INTEGRITY_ROLES
+                ),
                 "today": timezone.localdate(),
             },
         )
@@ -208,6 +221,7 @@ class StudentLedgerDetailView(LoginRequiredMixin, RoleRequiredViewMixin, View):
                 "admission": admission,
                 "ledger": ledger,
                 "as_of": as_of,
+                "today": timezone.localdate(),
                 "can_export": _can_access_financial_reports(request.user),
             },
         )
@@ -238,7 +252,10 @@ class StudentLedgerCsvView(LoginRequiredMixin, RoleRequiredViewMixin, View):
             ["Centre", f"{admission.centre.name} ({admission.centre.code})"],
             ["Course / Batch", f"{admission.course.code} / {admission.batch.code}"],
             ["Total Billed (INR)", ledger.summary.total_billed],
-            ["Total Paid (INR)", ledger.summary.total_paid],
+            ["Total Paid / Allocated (INR)", ledger.summary.total_paid],
+            ["Total Collected (INR)", ledger.summary.total_collected],
+            ["Total Refunded (INR)", ledger.summary.total_refunded],
+            ["Net Retained (INR)", ledger.summary.net_collected],
             ["Total Outstanding (INR)", ledger.summary.total_outstanding],
             ["Overdue Outstanding (INR)", ledger.summary.overdue_outstanding],
             ["Not-Yet-Due Outstanding (INR)", ledger.summary.not_yet_due_outstanding],
@@ -343,7 +360,10 @@ class StudentLedgerPdfView(LoginRequiredMixin, RoleRequiredViewMixin, View):
             ("Academic Year", admission.academic_year.label),
             ("As-Of Date", as_of),
             ("Total Billed (INR)", ledger.summary.total_billed),
-            ("Total Paid (INR)", ledger.summary.total_paid),
+            ("Total Paid / Allocated (INR)", ledger.summary.total_paid),
+            ("Total Collected (INR)", ledger.summary.total_collected),
+            ("Total Refunded (INR)", ledger.summary.total_refunded),
+            ("Net Retained (INR)", ledger.summary.net_collected),
             ("Total Outstanding (INR)", ledger.summary.total_outstanding),
             ("Overdue Balance (INR)", ledger.summary.overdue_outstanding),
             ("Not-Yet-Due (INR)", ledger.summary.not_yet_due_outstanding),
@@ -634,6 +654,7 @@ class OutstandingReportView(LoginRequiredMixin, RoleRequiredViewMixin, View):
         batch_id = _valid_pk(_active_batches(request.user), request.GET.get("batch"))
         year_id = _valid_pk(_active_academic_years(), request.GET.get("academic_year"))
         only_outstanding = request.GET.get("only_outstanding") == "1"
+        include_dropped = request.GET.get("include_dropped") == "1"
         query = (request.GET.get("q") or "").strip()[:100]
         return {
             "as_of": as_of,
@@ -642,6 +663,7 @@ class OutstandingReportView(LoginRequiredMixin, RoleRequiredViewMixin, View):
             "batch_id": batch_id,
             "academic_year_id": year_id,
             "only_outstanding": only_outstanding,
+            "include_dropped": include_dropped,
             "query": query,
             "raw": {
                 "as_of": as_of.isoformat(),
@@ -650,6 +672,7 @@ class OutstandingReportView(LoginRequiredMixin, RoleRequiredViewMixin, View):
                 "batch": str(batch_id) if batch_id else "",
                 "academic_year": str(year_id) if year_id else "",
                 "only_outstanding": "1" if only_outstanding else "",
+                "include_dropped": "1" if include_dropped else "",
                 "q": query,
             },
         }
@@ -664,6 +687,7 @@ class OutstandingReportView(LoginRequiredMixin, RoleRequiredViewMixin, View):
             batch_id=f["batch_id"],
             academic_year_id=f["academic_year_id"],
             only_outstanding=f["only_outstanding"],
+            include_dropped=f["include_dropped"],
             query=f["query"],
         )
         page_obj, page_range, total_count = _paginate(request, report.rows)
@@ -697,6 +721,7 @@ class OutstandingReportCsvView(OutstandingReportView):
             batch_id=f["batch_id"],
             academic_year_id=f["academic_year_id"],
             only_outstanding=f["only_outstanding"],
+            include_dropped=f["include_dropped"],
             query=f["query"],
         )
         headers = [
@@ -769,6 +794,7 @@ class OutstandingReportPdfView(OutstandingReportView):
             batch_id=f["batch_id"],
             academic_year_id=f["academic_year_id"],
             only_outstanding=f["only_outstanding"],
+            include_dropped=f["include_dropped"],
             query=f["query"],
         )
         rows = [
@@ -1038,6 +1064,161 @@ class OverdueInstallmentsPdfView(OverdueInstallmentsReportView):
 
 
 # ---------------------------------------------------------------------------
+# 4b. Due-Date Reminders (HTML + CSV)
+# ---------------------------------------------------------------------------
+class DueDateRemindersReportView(LoginRequiredMixin, RoleRequiredViewMixin, View):
+    template_name = "reports/due_reminders.html"
+    allowed_roles = FINANCIAL_REPORT_ROLES
+
+    def _extract_filters(self, request: HttpRequest) -> dict[str, Any]:
+        as_of = parse_report_date(request.GET.get("as_of"))
+        raw_window = request.GET.get("window", "")
+        window_days = (
+            int(raw_window)
+            if raw_window.isdigit() and int(raw_window) in REMINDER_WINDOW_CHOICES
+            else 7
+        )
+        raw_bucket = (request.GET.get("bucket") or "").strip().upper()
+        bucket = raw_bucket if raw_bucket in {"OVERDUE", "DUE_TODAY", "UPCOMING"} else ""
+        centre_id = _accessible_centre_id(request.user, request.GET.get("centre"))
+        course_id = _valid_pk(_active_courses(), request.GET.get("course"))
+        batch_id = _valid_pk(_active_batches(request.user), request.GET.get("batch"))
+        query = (request.GET.get("q") or "").strip()[:100]
+        return {
+            "as_of": as_of,
+            "window_days": window_days,
+            "bucket": bucket,
+            "centre_id": centre_id,
+            "course_id": course_id,
+            "batch_id": batch_id,
+            "query": query,
+            "raw": {
+                "as_of": as_of.isoformat(),
+                "window": str(window_days),
+                "bucket": bucket,
+                "centre": str(centre_id) if centre_id else "",
+                "course": str(course_id) if course_id else "",
+                "batch": str(batch_id) if batch_id else "",
+                "q": query,
+            },
+        }
+
+    def get(self, request: HttpRequest) -> HttpResponse:
+        f = self._extract_filters(request)
+        report = build_due_date_reminders(
+            request.user,
+            as_of=f["as_of"],
+            window_days=f["window_days"],
+            bucket=f["bucket"],
+            centre_id=f["centre_id"],
+            course_id=f["course_id"],
+            batch_id=f["batch_id"],
+            query=f["query"],
+        )
+        page_obj, page_range, total_count = _paginate(request, report.rows)
+        return render(
+            request,
+            self.template_name,
+            {
+                "report": report,
+                "rows": page_obj.object_list,
+                "page_obj": page_obj,
+                "page_range": page_range,
+                "total_count": total_count,
+                "filters": f["raw"],
+                "querystring": _urlencode_filters(f["raw"]),
+                "centre_options": request.user.get_accessible_centres(),
+                "course_options": _active_courses(),
+                "window_options": REMINDER_WINDOW_CHOICES,
+                "bucket_options": REMINDER_BUCKET_CHOICES,
+            },
+        )
+
+
+class DueDateRemindersCsvView(DueDateRemindersReportView):
+    def get(self, request: HttpRequest) -> HttpResponse:
+        f = self._extract_filters(request)
+        report = build_due_date_reminders(
+            request.user,
+            as_of=f["as_of"],
+            window_days=f["window_days"],
+            bucket=f["bucket"],
+            centre_id=f["centre_id"],
+            course_id=f["course_id"],
+            batch_id=f["batch_id"],
+            query=f["query"],
+        )
+        headers = [
+            "Student ID",
+            "Student Name",
+            "Phone",
+            "Centre",
+            "Course",
+            "Batch",
+            "Installment #",
+            "Installment Description",
+            "Original Due Date",
+            "Effective Due Date",
+            "Status",
+            "Days Delta",
+            "Billed (INR)",
+            "Paid (INR)",
+            "Outstanding (INR)",
+        ]
+        csv_rows = [
+            [
+                r.admission.student.student_id or "",
+                r.admission.student.get_full_name(),
+                r.admission.student.phone,
+                r.admission.centre.code,
+                r.admission.course.code,
+                r.admission.batch.code,
+                r.installment.sequence,
+                r.installment.description,
+                r.original_due_date,
+                r.effective_due_date,
+                r.status,
+                r.days_delta,
+                r.billed,
+                r.paid,
+                r.outstanding,
+            ]
+            for r in report.rows
+        ]
+        csv_rows.append(
+            [
+                "TOTAL",
+                f"{len(report.rows)} reminder(s)",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                "",
+                report.total_outstanding,
+            ]
+        )
+        return build_csv_response(
+            f"due_date_reminders_{report.as_of.isoformat()}_{report.window_days}d.csv",
+            headers,
+            csv_rows,
+            metadata_rows=[
+                ["Report", "Due-Date Reminders"],
+                ["As Of Date", report.as_of],
+                ["Upcoming Window (Days)", report.window_days],
+                ["Filter Bucket", f["bucket"] or "ALL"],
+                ["Total Outstanding (INR)", report.total_outstanding],
+            ],
+        )
+
+
+# ---------------------------------------------------------------------------
 # 5. Collection & Receipt Register (HTML + CSV + PDF)
 # ---------------------------------------------------------------------------
 class CollectionReportView(LoginRequiredMixin, RoleRequiredViewMixin, View):
@@ -1180,7 +1361,10 @@ class CollectionReportCsvView(CollectionReportView):
                 ["Report", "Period-Wise Collection & Receipt Register"],
                 ["Generated At", timezone.localtime()],
                 ["Posted Receipts Count", report.posted_count],
-                ["Posted Total (INR)", report.posted_total],
+                ["Posted Total / Gross (INR)", report.posted_total],
+                ["Approved Refunds Count", report.approved_refund_count],
+                ["Approved Refunds Total (INR)", report.approved_refund_total],
+                ["Net Cash Collected (INR)", report.net_collection_total],
                 ["Reversed Count", report.reversed_count],
                 ["Reversed Total (INR)", report.reversed_total],
             ],
@@ -1228,7 +1412,10 @@ class CollectionReportPdfView(CollectionReportView):
         pdf_bytes = build_pdf_document(
             title="Collection & Receipt Register",
             subtitle=(
-                f"Posted: INR {report.posted_total:.2f} ({report.posted_count} receipts) | "
+                f"Gross: INR {report.posted_total:.2f} ({report.posted_count} receipts) | "
+                f"Refunds: INR {report.approved_refund_total:.2f} "
+                f"({report.approved_refund_count}) | "
+                f"Net Cash: INR {report.net_collection_total:.2f} | "
                 f"Reversed: INR {report.reversed_total:.2f} ({report.reversed_count})"
             ),
             sections=[
@@ -1374,13 +1561,27 @@ class AdjustmentsReportCsvView(AdjustmentsReportView):
                 ]
             )
         for ref in data["refunds"]:
+            voucher_part = ref.voucher_number or ""
+            source_label = (
+                f"Credit Lot #{ref.credit_id}"
+                if ref.credit_id
+                else (
+                    ref.original_payment.receipt.number
+                    if ref.original_payment_id and hasattr(ref.original_payment, "receipt")
+                    else "Direct Fee Refund"
+                )
+            )
+            if voucher_part:
+                source_label = f"{voucher_part} ({source_label})"
+            if ref.reference:
+                source_label = f"{source_label} / Ref: {ref.reference}"
             rows.append(
                 [
-                    "Advance Credit Refund",
+                    "Advance Credit Refund" if ref.credit_id else "Direct Fee Refund",
                     ref.admission.student.student_id or "",
                     ref.admission.student.get_full_name(),
                     ref.admission.centre.code,
-                    f"Credit Lot #{ref.credit_id}",
+                    source_label,
                     ref.amount,
                     ref.get_status_display(),
                     str(ref.requested_by),
@@ -1456,9 +1657,9 @@ class AdjustmentsReportPdfView(AdjustmentsReportView):
                     ],
                 ),
                 PdfTableSection(
-                    title="Advance Credit Refunds",
+                    title="Refunds",
                     headers=(
-                        "Lot",
+                        "Source",
                         "Student",
                         "Centre",
                         "Amount",
@@ -1469,11 +1670,25 @@ class AdjustmentsReportPdfView(AdjustmentsReportView):
                     ),
                     rows=[
                         (
-                            f"Lot #{r.credit_id}",
+                            (
+                                f"{r.voucher_number} | Lot #{r.credit_id}"
+                                if r.voucher_number and r.credit_id
+                                else (
+                                    f"{r.voucher_number} | Direct"
+                                    if r.voucher_number
+                                    else (
+                                        f"Lot #{r.credit_id}"
+                                        if r.credit_id
+                                        else "Direct Fee Refund"
+                                    )
+                                )
+                            ),
                             r.admission.student.get_full_name(),
                             r.admission.centre.code,
                             r.amount,
-                            r.get_mode_display(),
+                            f"{r.get_mode_display()} ({r.reference})"
+                            if r.reference
+                            else r.get_mode_display(),
                             r.get_status_display(),
                             str(r.decided_by) if r.decided_by else "-",
                             r.reason,
@@ -1682,4 +1897,24 @@ class AuditTrailPdfView(AuditTrailReportView):
         )
         return build_pdf_response(
             f"financial_audit_trail_{timezone.localdate().isoformat()}.pdf", pdf_bytes
+        )
+
+
+# ---------------------------------------------------------------------------
+# 8. Financial Integrity Reconciliation (ADMIN / MANAGEMENT only)
+# ---------------------------------------------------------------------------
+class FinancialIntegrityView(LoginRequiredMixin, RoleRequiredViewMixin, View):
+    template_name = "reports/financial_integrity.html"
+    allowed_roles = INTEGRITY_ROLES
+
+    def get(self, request: HttpRequest) -> HttpResponse:
+        centres = list(request.user.get_accessible_centres().order_by("code"))
+        result = run_financial_integrity_audit(centres=centres)
+        return render(
+            request,
+            self.template_name,
+            {
+                "result": result,
+                "today": timezone.localdate(),
+            },
         )

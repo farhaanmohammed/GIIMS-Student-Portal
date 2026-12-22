@@ -7,7 +7,7 @@ Every selector enforces centre scoping server-side through the actor's
 """
 
 from dataclasses import dataclass
-from datetime import date
+from datetime import date, timedelta
 from decimal import Decimal
 
 from django.db.models import Count, Q, Sum
@@ -113,6 +113,38 @@ class OverdueInstallmentRow:
 
 
 @dataclass(frozen=True)
+class DueReminderRow:
+    """One unpaid dated course installment inside the due-date reminders window."""
+
+    admission: Admission
+    installment: FeeInstallment
+    original_due_date: date
+    effective_due_date: date
+    days_delta: int
+    days_overdue: int
+    status: str
+    billed: Decimal
+    paid: Decimal
+    outstanding: Decimal
+
+
+@dataclass(frozen=True)
+class DueRemindersReportData:
+    """Filtered due-date reminder rows and per-bucket summary totals."""
+
+    as_of: date
+    window_days: int
+    rows: list[DueReminderRow]
+    overdue_count: int
+    overdue_total: Decimal
+    due_today_count: int
+    due_today_total: Decimal
+    upcoming_count: int
+    upcoming_total: Decimal
+    total_outstanding: Decimal
+
+
+@dataclass(frozen=True)
 class CollectionSummaryRow:
     """Centre or daily aggregate row for the Collection Report."""
 
@@ -126,7 +158,7 @@ class CollectionSummaryRow:
 
 @dataclass(frozen=True)
 class CollectionReportData:
-    """Collection register plus collection-centre, admission-centre, and daily totals."""
+    """Collection register plus centre, daily, mode, refund, and net-cash totals."""
 
     payments: list[Payment]
     by_collection_centre: list[CollectionSummaryRow]
@@ -137,6 +169,9 @@ class CollectionReportData:
     posted_total: Decimal
     reversed_count: int
     reversed_total: Decimal
+    approved_refund_count: int = 0
+    approved_refund_total: Decimal = ZERO
+    net_collection_total: Decimal = ZERO
 
 
 def parse_report_date(raw: str | date | None, default: date | None = None) -> date:
@@ -163,12 +198,23 @@ def _effective_date_from_prefetched(installment: FeeInstallment) -> date | None:
     return installment.original_due_date
 
 
-def _active_allocated_from_prefetched(installment: FeeInstallment) -> Decimal:
-    """Sum active allocations from prefetched rows without extra queries."""
+def _active_allocated_from_prefetched(
+    installment: FeeInstallment,
+    *,
+    as_of: date | None = None,
+) -> Decimal:
+    """Sum active allocations from prefetched rows, optionally scoped to ``as_of``."""
     total = ZERO
     for alloc in installment.allocations.all():
-        if alloc.status == InstallmentAllocation.Status.ACTIVE:
-            total += alloc.amount
+        if alloc.status != InstallmentAllocation.Status.ACTIVE:
+            continue
+        if as_of is not None:
+            if alloc.source_type == InstallmentAllocation.Source.PAYMENT:
+                if alloc.payment_id and alloc.payment.paid_on > as_of:
+                    continue
+            elif timezone.localtime(alloc.allocated_at).date() > as_of:
+                continue
+        total += alloc.amount
     return total
 
 
@@ -182,7 +228,7 @@ def build_student_ledger(
 
     Uses bulk queries on the admission's plans, installments, payments,
     allocations, credit lots, refunds, reversals, reassignments, and audit
-    events.
+    events, filtering balances and movements to ``as_of``.
     """
     as_of = parse_report_date(as_of)
     plan_versions = list(
@@ -190,7 +236,7 @@ def build_student_ledger(
         .select_related("approved_by", "supersedes")
         .prefetch_related(
             "installments__due_date_revisions__revised_by",
-            "installments__allocations",
+            "installments__allocations__payment",
         )
         .order_by("version")
     )
@@ -199,15 +245,46 @@ def build_student_ledger(
         None,
     )
 
-    credit_lots = list(
+    all_credit_lots = list(
         AdvanceCredit.objects.filter(admission=admission)
         .select_related("source_payment__receipt", "created_by")
+        .prefetch_related("allocations", "refund_allocations__refund")
         .order_by("created_at", "pk")
     )
-    available_cred = sum(
-        (lot.remaining_amount for lot in credit_lots if lot.status == AdvanceCredit.Status.ACTIVE),
-        ZERO,
-    )
+    credit_lots: list[AdvanceCredit] = []
+    available_cred = ZERO
+    for lot in all_credit_lots:
+        lot_date = (
+            lot.source_payment.paid_on
+            if lot.source_payment_id and lot.source_payment is not None
+            else timezone.localtime(lot.created_at).date()
+        )
+        if lot_date > as_of:
+            continue
+        credit_lots.append(lot)
+        if lot.status == AdvanceCredit.Status.REVERSED:
+            continue
+        lot_applied = sum(
+            (
+                alloc.amount
+                for alloc in lot.allocations.all()
+                if alloc.source_type == InstallmentAllocation.Source.ADVANCE_CREDIT
+                and alloc.status == InstallmentAllocation.Status.ACTIVE
+                and timezone.localtime(alloc.allocated_at).date() <= as_of
+            ),
+            ZERO,
+        )
+        lot_refunded = sum(
+            (
+                ra.amount
+                for ra in lot.refund_allocations.all()
+                if ra.refund.status == Refund.Status.APPROVED
+                and ra.refund.refunded_on is not None
+                and ra.refund.refunded_on <= as_of
+            ),
+            ZERO,
+        )
+        available_cred += max(lot.original_amount - lot_applied - lot_refunded, ZERO)
 
     installment_rows: list[LedgerInstallmentRow] = []
     total_billed = ZERO
@@ -219,7 +296,7 @@ def build_student_ledger(
     if current_plan is not None:
         installments = sorted(current_plan.installments.all(), key=lambda i: i.sequence)
         for inst in installments:
-            allocated = _active_allocated_from_prefetched(inst)
+            allocated = _active_allocated_from_prefetched(inst, as_of=as_of)
             outstanding = max(inst.amount - allocated, ZERO)
             eff_date = _effective_date_from_prefetched(inst)
             is_overdue = bool(outstanding > ZERO and eff_date is not None and eff_date < as_of)
@@ -248,6 +325,39 @@ def build_student_ledger(
                 )
             )
 
+    payments = list(
+        Payment.objects.filter(admission=admission, paid_on__lte=as_of)
+        .select_related("centre", "recorded_by", "receipt")
+        .order_by("-paid_on", "-posted_at", "-pk")
+    )
+    all_refunds = list(
+        Refund.objects.filter(admission=admission)
+        .select_related("credit", "original_payment__receipt", "requested_by", "decided_by")
+        .order_by("-requested_at", "-pk")
+    )
+    refunds = [
+        r
+        for r in all_refunds
+        if (
+            (
+                r.status == Refund.Status.APPROVED
+                and r.refunded_on is not None
+                and r.refunded_on <= as_of
+            )
+            or (
+                r.status in (Refund.Status.PENDING, Refund.Status.REJECTED)
+                and timezone.localtime(r.requested_at).date() <= as_of
+            )
+        )
+    ]
+    total_collected = sum(
+        (p.amount for p in payments if p.status == Payment.Status.POSTED),
+        ZERO,
+    )
+    total_refunded = sum(
+        (r.amount for r in refunds if r.status == Refund.Status.APPROVED),
+        ZERO,
+    )
     summary = FeeSummary(
         as_of=as_of,
         total_billed=total_billed,
@@ -257,13 +367,11 @@ def build_student_ledger(
         not_yet_due_outstanding=not_yet_due_outstanding,
         undated_outstanding=undated_outstanding,
         available_credit=available_cred,
+        total_collected=total_collected,
+        total_refunded=total_refunded,
+        net_collected=total_collected - total_refunded,
     )
 
-    payments = list(
-        Payment.objects.filter(admission=admission)
-        .select_related("centre", "recorded_by", "receipt")
-        .order_by("-paid_on", "-posted_at", "-pk")
-    )
     allocations = list(
         InstallmentAllocation.objects.filter(installment__fee_plan__admission=admission)
         .select_related(
@@ -274,11 +382,6 @@ def build_student_ledger(
             "reversed_by",
         )
         .order_by("-allocated_at", "-pk")
-    )
-    refunds = list(
-        Refund.objects.filter(admission=admission)
-        .select_related("credit", "original_payment__receipt", "requested_by", "decided_by")
-        .order_by("-requested_at", "-pk")
     )
     reversals = list(
         PaymentReversal.objects.filter(payment__admission=admission)
@@ -379,13 +482,15 @@ def build_outstanding_report(
     batch_id: int | None = None,
     academic_year_id: int | None = None,
     only_outstanding: bool = False,
+    include_dropped: bool = False,
     query: str = "",
 ) -> OutstandingReportData:
     """
     Calculate admission-wise and aggregate outstanding balances as of ``as_of``.
 
     Uses prefetched installments, revisions, and allocations plus grouped credit
-    sums so no N+1 queries are executed per student.
+    sums so no N+1 queries are executed per student. Dropped admissions are
+    excluded by default unless ``include_dropped=True``.
     """
     as_of = parse_report_date(as_of)
     plans_qs = (
@@ -406,6 +511,8 @@ def build_outstanding_report(
         )
         .order_by("admission__centre__code", "admission__student__first_name", "pk")
     )
+    if not include_dropped:
+        plans_qs = plans_qs.exclude(admission__status=Admission.Status.DROPPED)
     if centre_id:
         plans_qs = plans_qs.filter(admission__centre_id=centre_id)
     if course_id:
@@ -527,6 +634,7 @@ def build_overdue_installments_report(
         FeeInstallment.objects.filter(
             category=FeeInstallment.Category.COURSE,
             fee_plan__status=FeePlan.Status.APPROVED,
+            fee_plan__admission__status=Admission.Status.ENROLLED,
             fee_plan__admission__centre__in=user.get_accessible_centres(),
         )
         .select_related(
@@ -580,6 +688,132 @@ def build_overdue_installments_report(
         key=lambda r: (r.effective_due_date, r.admission.student.first_name, r.installment.pk)
     )
     return as_of, rows, total_overdue
+
+
+def build_due_date_reminders(
+    user,
+    *,
+    as_of: date | None = None,
+    window_days: int = 7,
+    bucket: str = "",
+    centre_id: int | None = None,
+    course_id: int | None = None,
+    batch_id: int | None = None,
+    query: str = "",
+) -> DueRemindersReportData:
+    """
+    Collect unpaid dated COURSE installments on APPROVED plans that are
+    overdue, due today, or due within the next ``window_days`` days.
+
+    Stage-based charges (APPLICATION and ADMISSION) carry no calendar due date
+    and are never included.
+    """
+    as_of = parse_report_date(as_of)
+    try:
+        parsed_window = int(window_days)
+    except (TypeError, ValueError):
+        parsed_window = 7
+    if parsed_window <= 0:
+        parsed_window = 7
+    parsed_window = min(parsed_window, 365)
+    cutoff = as_of + timedelta(days=parsed_window)
+
+    installments_qs = (
+        FeeInstallment.objects.filter(
+            category=FeeInstallment.Category.COURSE,
+            fee_plan__status=FeePlan.Status.APPROVED,
+            fee_plan__admission__status=Admission.Status.ENROLLED,
+            fee_plan__admission__centre__in=user.get_accessible_centres(),
+        )
+        .select_related(
+            "fee_plan__admission__student",
+            "fee_plan__admission__centre",
+            "fee_plan__admission__course",
+            "fee_plan__admission__batch",
+        )
+        .prefetch_related("due_date_revisions", "allocations")
+        .order_by("original_due_date", "sequence", "pk")
+    )
+    if centre_id:
+        installments_qs = installments_qs.filter(fee_plan__admission__centre_id=centre_id)
+    if course_id:
+        installments_qs = installments_qs.filter(fee_plan__admission__course_id=course_id)
+    if batch_id:
+        installments_qs = installments_qs.filter(fee_plan__admission__batch_id=batch_id)
+    if query:
+        installments_qs = installments_qs.filter(
+            Q(fee_plan__admission__student__student_id__icontains=query)
+            | Q(fee_plan__admission__student__first_name__icontains=query)
+            | Q(fee_plan__admission__student__last_name__icontains=query)
+        )
+
+    all_rows: list[DueReminderRow] = []
+    overdue_count = 0
+    overdue_total = ZERO
+    due_today_count = 0
+    due_today_total = ZERO
+    upcoming_count = 0
+    upcoming_total = ZERO
+
+    for inst in installments_qs:
+        eff_date = _effective_date_from_prefetched(inst)
+        if eff_date is None or eff_date > cutoff:
+            continue
+        allocated = _active_allocated_from_prefetched(inst)
+        outstanding = max(inst.amount - allocated, ZERO)
+        if outstanding <= ZERO:
+            continue
+
+        days_delta = (eff_date - as_of).days
+        if eff_date < as_of:
+            status = "OVERDUE"
+            overdue_count += 1
+            overdue_total += outstanding
+        elif eff_date == as_of:
+            status = "DUE_TODAY"
+            due_today_count += 1
+            due_today_total += outstanding
+        else:
+            status = "UPCOMING"
+            upcoming_count += 1
+            upcoming_total += outstanding
+
+        all_rows.append(
+            DueReminderRow(
+                admission=inst.fee_plan.admission,
+                installment=inst,
+                original_due_date=inst.original_due_date or eff_date,
+                effective_due_date=eff_date,
+                days_delta=days_delta,
+                days_overdue=max(-days_delta, 0),
+                status=status,
+                billed=inst.amount,
+                paid=allocated,
+                outstanding=outstanding,
+            )
+        )
+
+    rows = (
+        [r for r in all_rows if r.status == bucket]
+        if bucket in ("OVERDUE", "DUE_TODAY", "UPCOMING")
+        else all_rows
+    )
+    rows.sort(
+        key=lambda r: (r.effective_due_date, r.admission.student.first_name, r.installment.pk)
+    )
+    total_outstanding = sum((r.outstanding for r in rows), ZERO)
+    return DueRemindersReportData(
+        as_of=as_of,
+        window_days=parsed_window,
+        rows=rows,
+        overdue_count=overdue_count,
+        overdue_total=overdue_total,
+        due_today_count=due_today_count,
+        due_today_total=due_today_total,
+        upcoming_count=upcoming_count,
+        upcoming_total=upcoming_total,
+        total_outstanding=total_outstanding,
+    )
 
 
 def build_collection_report(
@@ -722,6 +956,40 @@ def build_collection_report(
         reversed_total=Sum("amount", filter=Q(status=Payment.Status.REVERSED)),
     )
 
+    refunds_qs = Refund.objects.filter(
+        admission__centre__in=accessible,
+        status=Refund.Status.APPROVED,
+    )
+    if date_from:
+        refunds_qs = refunds_qs.filter(refunded_on__gte=date_from)
+    if date_to:
+        refunds_qs = refunds_qs.filter(refunded_on__lte=date_to)
+    if collection_centre_id:
+        refunds_qs = refunds_qs.filter(
+            Q(original_payment__centre_id=collection_centre_id)
+            | Q(original_payment__isnull=True, admission__centre_id=collection_centre_id)
+        )
+    if admission_centre_id:
+        refunds_qs = refunds_qs.filter(admission__centre_id=admission_centre_id)
+    if course_id:
+        refunds_qs = refunds_qs.filter(admission__course_id=course_id)
+    if mode:
+        refunds_qs = refunds_qs.filter(mode=mode)
+    if query:
+        refunds_qs = refunds_qs.filter(
+            Q(voucher_number__icontains=query)
+            | Q(reference__icontains=query)
+            | Q(admission__student__student_id__icontains=query)
+            | Q(admission__student__first_name__icontains=query)
+            | Q(admission__student__last_name__icontains=query)
+        )
+    refund_totals = refunds_qs.order_by().aggregate(
+        count=Count("pk"),
+        total=Sum("amount"),
+    )
+    posted_total = totals["posted_total"] or ZERO
+    approved_refund_total_val = refund_totals["total"] or ZERO
+
     return CollectionReportData(
         payments=list(base_qs),
         by_collection_centre=by_collection,
@@ -729,9 +997,12 @@ def build_collection_report(
         by_day=by_day,
         by_mode=by_mode,
         posted_count=totals["posted_count"] or 0,
-        posted_total=totals["posted_total"] or ZERO,
+        posted_total=posted_total,
         reversed_count=totals["reversed_count"] or 0,
         reversed_total=totals["reversed_total"] or ZERO,
+        approved_refund_count=refund_totals["count"] or 0,
+        approved_refund_total=approved_refund_total_val,
+        net_collection_total=posted_total - approved_refund_total_val,
     )
 
 
@@ -866,6 +1137,11 @@ def dashboard_summary(user) -> dict:
             "-enquired_at", "-pk"
         )[:6]
     )
+    enquired_students = list(
+        admissions_qs.filter(status=Admission.Status.ENQUIRED)
+        .select_related("student", "centre", "course", "batch")
+        .order_by("-enquired_at", "-pk")[:10]
+    )
 
     can_view_finance = bool(
         user.is_authenticated
@@ -878,6 +1154,9 @@ def dashboard_summary(user) -> dict:
         "can_view_finance": can_view_finance,
         "month_collection": ZERO,
         "month_receipt_count": 0,
+        "month_refund_total": ZERO,
+        "month_refund_count": 0,
+        "month_net_collection": ZERO,
         "total_outstanding": ZERO,
         "overdue_outstanding": ZERO,
         "available_credit": ZERO,
@@ -885,6 +1164,12 @@ def dashboard_summary(user) -> dict:
         "pending_refund_count": 0,
         "pending_reversal_count": 0,
         "pending_reassignment_count": 0,
+        "due_today_count": 0,
+        "due_today_total": ZERO,
+        "upcoming_due_count": 0,
+        "upcoming_due_total": ZERO,
+        "overdue_due_count": 0,
+        "due_reminders": [],
         "recent_payments": [],
     }
 
@@ -899,14 +1184,36 @@ def dashboard_summary(user) -> dict:
             .order_by()
             .aggregate(total=Sum("amount"), count=Count("pk"))
         )
+        month_refund_stats = (
+            Refund.objects.filter(
+                admission__centre__in=accessible,
+                status=Refund.Status.APPROVED,
+                refunded_on__gte=month_start,
+                refunded_on__lte=today,
+            )
+            .order_by()
+            .aggregate(total=Sum("amount"), count=Count("pk"))
+        )
+        month_gross = month_stats["total"] or ZERO
+        month_refunds = month_refund_stats["total"] or ZERO
         outstanding_report = build_outstanding_report(user, as_of=today)
+        reminders = build_due_date_reminders(user, as_of=today, window_days=7)
         finance_kpis.update(
             {
-                "month_collection": month_stats["total"] or ZERO,
+                "month_collection": month_gross,
                 "month_receipt_count": month_stats["count"] or 0,
+                "month_refund_total": month_refunds,
+                "month_refund_count": month_refund_stats["count"] or 0,
+                "month_net_collection": month_gross - month_refunds,
                 "total_outstanding": outstanding_report.total_outstanding,
                 "overdue_outstanding": outstanding_report.overdue_outstanding,
                 "available_credit": outstanding_report.available_credit,
+                "due_today_count": reminders.due_today_count,
+                "due_today_total": reminders.due_today_total,
+                "upcoming_due_count": reminders.upcoming_count,
+                "upcoming_due_total": reminders.upcoming_total,
+                "overdue_due_count": reminders.overdue_count,
+                "due_reminders": reminders.rows[:10],
                 "pending_due_date_count": DueDateChangeRequest.objects.filter(
                     status=DueDateChangeRequest.Status.PENDING,
                     installment__fee_plan__status=FeePlan.Status.APPROVED,
@@ -940,5 +1247,6 @@ def dashboard_summary(user) -> dict:
         "enrolled_admissions": counts["enrolled"] or 0,
         "enquired_admissions": counts["enquired"] or 0,
         "recent_admissions": recent_admissions,
+        "enquired_students": enquired_students,
         **finance_kpis,
     }

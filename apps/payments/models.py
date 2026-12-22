@@ -63,6 +63,46 @@ class ReceiptSequence(TimeStampedModel):
         return f"{self.centre.code} {self.financial_year}: {self.last_sequence}"
 
 
+class RefundVoucherSequence(TimeStampedModel):
+    """
+    Concurrency-safe refund voucher counter, one row per centre and financial year.
+
+    Numbers are formatted ``GIIMS/{CENTRE_CODE}/{FINANCIAL_YEAR}/RF/{SEQUENCE}``
+    and never reused.
+    """
+
+    centre = models.ForeignKey(
+        "centres.Centre",
+        on_delete=models.PROTECT,
+        related_name="refund_voucher_sequences",
+    )
+    financial_year = models.CharField(
+        max_length=7,
+        help_text="Indian financial year label, for example FY26-27.",
+    )
+    last_sequence = models.PositiveIntegerField(
+        default=0,
+        help_text="Highest refund voucher sequence already issued for this centre and year.",
+    )
+
+    class Meta:
+        verbose_name = "Refund Voucher Sequence"
+        verbose_name_plural = "Refund Voucher Sequences"
+        constraints: ClassVar[list[models.BaseConstraint]] = [
+            models.CheckConstraint(
+                condition=Q(last_sequence__gte=0),
+                name="refund_voucher_sequence_non_negative",
+            ),
+            models.UniqueConstraint(
+                fields=["centre", "financial_year"],
+                name="refund_voucher_sequence_unique_per_centre_year",
+            ),
+        ]
+
+    def __str__(self) -> str:
+        return f"{self.centre.code} {self.financial_year} RF: {self.last_sequence}"
+
+
 class Payment(TimeStampedModel):
     """
     Money received from a student for one admission.
@@ -423,13 +463,18 @@ class InstallmentAllocation(TimeStampedModel):
 
 class Refund(TimeStampedModel):
     """
-    Controlled refund of available advance credit.
+    Controlled refund request for either available advance credit or a direct
+    fee refund (up to the student's net collected amount).
 
-    ``ADMIN``/``MANAGEMENT`` decide the request; approval is the only point
-    at which credit is reduced. The original payment and receipt are never
-    altered or deleted. A refund is a distinct financial transaction with
-    its own requestor, approver, reason, mode, and actual refund date.
+    ``ADMIN``/``MANAGEMENT`` (or users with ``can_approve_refunds``) decide the
+    request; approval is the only point at which credit is reduced or a direct
+    refund is finalized. Original payments, receipts, and installment
+    allocations are never altered or deleted.
     """
+
+    class Source(models.TextChoices):
+        ADVANCE_CREDIT = "ADVANCE_CREDIT", "Advance credit"
+        DIRECT = "DIRECT", "Direct fee refund"
 
     class Status(models.TextChoices):
         PENDING = "PENDING", "Pending"
@@ -441,11 +486,19 @@ class Refund(TimeStampedModel):
         on_delete=models.PROTECT,
         related_name="refunds",
     )
+    source_type = models.CharField(
+        max_length=20,
+        choices=Source.choices,
+        default=Source.ADVANCE_CREDIT,
+        db_index=True,
+    )
     credit = models.ForeignKey(
         AdvanceCredit,
         on_delete=models.PROTECT,
+        null=True,
+        blank=True,
         related_name="refunds",
-        help_text="Credit lot the refund is drawn from.",
+        help_text="Credit lot the refund is drawn from (advance-credit refunds only).",
     )
     original_payment = models.ForeignKey(
         Payment,
@@ -487,6 +540,21 @@ class Refund(TimeStampedModel):
         blank=True,
         help_text="Actual refund date, recorded on approval.",
     )
+    reference = models.CharField(
+        max_length=100,
+        blank=True,
+        default="",
+        help_text="Payout reference (UTR, bank transfer ID, or cheque number).",
+    )
+    voucher_number = models.CharField(
+        max_length=60,
+        unique=True,
+        null=True,
+        blank=True,
+        help_text="GIIMS/{CENTRE_CODE}/{FINANCIAL_YEAR}/RF/{SEQUENCE}, assigned on approval.",
+    )
+    voucher_financial_year = models.CharField(max_length=7, blank=True, default="")
+    voucher_sequence = models.PositiveIntegerField(null=True, blank=True)
     request_key = models.CharField(max_length=64, unique=True)
 
     class Meta:
@@ -517,6 +585,22 @@ class Refund(TimeStampedModel):
             models.CheckConstraint(
                 condition=~Q(status="APPROVED") | Q(refunded_on__isnull=False),
                 name="refund_approved_requires_date",
+            ),
+            models.CheckConstraint(
+                condition=~Q(status="APPROVED")
+                | (Q(voucher_number__isnull=False) & Q(voucher_sequence__gt=0)),
+                name="refund_approved_requires_voucher",
+            ),
+            models.CheckConstraint(
+                condition=Q(status="APPROVED") | Q(voucher_number__isnull=True),
+                name="refund_unapproved_has_no_voucher",
+            ),
+            models.CheckConstraint(
+                condition=(
+                    Q(source_type="ADVANCE_CREDIT", credit__isnull=False)
+                    | Q(source_type="DIRECT", credit__isnull=True)
+                ),
+                name="refund_source_matches_credit",
             ),
         ]
 

@@ -1,114 +1,128 @@
 {% extends "base.html" %}
-{% block title %}Admission - {{ admission.student.get_full_name }} - GIIMS Student Portal{% endblock %}
+{% block title %}Admission - {{ admission.student.get_full_name }} | GIIMS Portal{% endblock %}
 {% block content %}
-<div class="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
-  <div class="mb-6 flex flex-wrap justify-between items-center gap-3">
+<div class="mx-auto max-w-5xl space-y-6">
+  <div class="flex flex-wrap items-start justify-between gap-4">
     <div>
-      <h1 class="text-2xl font-semibold text-gray-900">Admission Details</h1>
-      <p class="text-sm text-gray-500">{{ admission.student.get_full_name }} | {{ admission.student.student_id|default:"No Student ID" }}</p>
+      <p class="text-xs text-slate-500">
+        <a href="{% url 'admissions:admission_list' %}" class="text-indigo-600 hover:text-indigo-500">Admissions</a>
+        / {{ admission.student.get_full_name }}
+      </p>
+      <h1 class="mt-1 text-2xl font-semibold tracking-tight text-slate-900">{{ admission.student.get_full_name }}</h1>
+      <p class="mt-0.5 text-sm text-slate-500">
+        <span class="font-mono text-xs text-slate-600">{{ admission.student.student_id|default:"No Student ID" }}</span>
+        &middot; {{ admission.course.code }} / {{ admission.batch.code }}
+      </p>
     </div>
-    <div class="flex items-center gap-2">
-      <a href="{% url 'reports:student_ledger' admission.pk %}" class="px-3 py-1.5 rounded-md border border-indigo-200 bg-indigo-50 text-sm font-medium text-indigo-700 hover:bg-indigo-100">
-        View Fee Ledger
-      </a>
-      <span class="px-3 py-1 text-sm rounded-full {% if admission.status == 'ENROLLED' %}bg-green-100 text-green-800{% elif admission.status == 'ENQUIRED' %}bg-yellow-100 text-yellow-800{% else %}bg-gray-100 text-gray-800{% endif %}">
+    <div class="flex flex-wrap items-center gap-2.5">
+      <a href="{% url 'reports:student_ledger' admission.pk %}" class="ui-btn-secondary">Fee Ledger</a>
+      <span class="ui-badge py-1 px-3 {% if admission.status == 'ENROLLED' %}bg-emerald-50 text-emerald-700 ring-emerald-600/20{% elif admission.status == 'ENQUIRED' %}bg-amber-50 text-amber-700 ring-amber-600/20{% else %}bg-slate-100 text-slate-600 ring-slate-500/20{% endif %}">
+        <span class="h-1.5 w-1.5 rounded-full {% if admission.status == 'ENROLLED' %}bg-emerald-500{% elif admission.status == 'ENQUIRED' %}bg-amber-500{% else %}bg-slate-400{% endif %}" aria-hidden="true"></span>
         {{ admission.get_status_display }}
       </span>
     </div>
   </div>
-  {% if messages %}
-    <div class="mb-4 space-y-2" role="status" aria-live="polite">
-      {% for message in messages %}
-        <div class="rounded-md px-4 py-3 text-sm {% if message.tags == 'error' %}bg-red-50 text-red-800 border border-red-200{% else %}bg-green-50 text-green-800 border border-green-200{% endif %}">{{ message }}</div>
-      {% endfor %}
-    </div>
-  {% endif %}
-  <div class="bg-white shadow rounded-lg p-6 mb-6">
-    <h2 class="text-lg font-medium text-gray-900 mb-4">Details</h2>
-    <dl class="grid grid-cols-1 md:grid-cols-2 gap-4">
+
+  <section class="ui-card p-6">
+    <h2 class="text-sm font-semibold text-slate-900 mb-4">Admission Details</h2>
+    <dl class="grid grid-cols-1 gap-4 sm:grid-cols-2 lg:grid-cols-3 text-sm">
       <div>
-        <dt class="text-sm font-medium text-gray-500">Centre</dt>
-        <dd class="mt-1 text-sm text-gray-900">{{ admission.centre.name }} ({{ admission.centre.code }})</dd>
+        <dt class="text-xs font-medium text-slate-500">Centre</dt>
+        <dd class="mt-1 text-slate-900">{{ admission.centre.name }} ({{ admission.centre.code }})</dd>
       </div>
       <div>
-        <dt class="text-sm font-medium text-gray-500">Academic Year</dt>
-        <dd class="mt-1 text-sm text-gray-900">{{ admission.academic_year.label }}</dd>
+        <dt class="text-xs font-medium text-slate-500">Academic Year</dt>
+        <dd class="mt-1 text-slate-900">{{ admission.academic_year.label }}</dd>
       </div>
       <div>
-        <dt class="text-sm font-medium text-gray-500">Course</dt>
-        <dd class="mt-1 text-sm text-gray-900">{{ admission.course.code }} - {{ admission.course.name }}</dd>
+        <dt class="text-xs font-medium text-slate-500">Course</dt>
+        <dd class="mt-1 text-slate-900">{{ admission.course.code }} &mdash; {{ admission.course.name }}</dd>
       </div>
       <div>
-        <dt class="text-sm font-medium text-gray-500">Course Fee Structure</dt>
-        <dd class="mt-1 text-sm text-gray-900">
+        <dt class="text-xs font-medium text-slate-500">Batch</dt>
+        <dd class="mt-1 text-slate-900">{{ admission.batch.code }}</dd>
+      </div>
+      <div>
+        <dt class="text-xs font-medium text-slate-500">Course Fee Structure</dt>
+        <dd class="mt-1 text-slate-900">
           {% if admission.course.fee_structure %}
-            <a href="{% url 'fees:fee_structure_detail' admission.course.fee_structure.pk %}" class="font-medium text-indigo-600 hover:text-indigo-900">
-              {{ admission.course.fee_structure.code }} - {{ admission.course.fee_structure.name }}
+            <a href="{% url 'fees:fee_structure_detail' admission.course.fee_structure.pk %}" class="font-medium text-indigo-600 hover:text-indigo-500">
+              {{ admission.course.fee_structure.code }} &mdash; {{ admission.course.fee_structure.name }}
             </a>
-            <span class="text-gray-500">({{ admission.course.fee_structure.total_payable|floatformat:2 }} {{ admission.course.fee_structure.currency }}{% if not admission.course.fee_structure.is_active %}, Inactive{% endif %})</span>
+            <span class="block text-xs text-slate-500 tabular-nums">{{ admission.course.fee_structure.total_payable|floatformat:2 }} {{ admission.course.fee_structure.currency }}{% if not admission.course.fee_structure.is_active %} (Inactive){% endif %}</span>
           {% else %}
-            <span class="text-amber-700 font-medium">Not assigned</span>
+            <span class="font-medium text-amber-700">Not assigned</span>
           {% endif %}
         </dd>
       </div>
       <div>
-        <dt class="text-sm font-medium text-gray-500">Batch</dt>
-        <dd class="mt-1 text-sm text-gray-900">{{ admission.batch.code }}</dd>
-      </div>
-      <div>
-        <dt class="text-sm font-medium text-gray-500">Enquired At</dt>
-        <dd class="mt-1 text-sm text-gray-900">{{ admission.enquired_at }}</dd>
+        <dt class="text-xs font-medium text-slate-500">Enquired At</dt>
+        <dd class="mt-1 text-slate-900">{{ admission.enquired_at|date:"d M Y H:i" }}</dd>
       </div>
       {% if admission.enrolled_at %}
-      <div>
-        <dt class="text-sm font-medium text-gray-500">Enrolled At</dt>
-        <dd class="mt-1 text-sm text-gray-900">{{ admission.enrolled_at }} by {{ admission.enrolled_by }}</dd>
-      </div>
+        <div>
+          <dt class="text-xs font-medium text-slate-500">Enrolled At</dt>
+          <dd class="mt-1 text-slate-900">{{ admission.enrolled_at|date:"d M Y H:i" }} by {{ admission.enrolled_by }}</dd>
+        </div>
       {% endif %}
     </dl>
-  </div>
-  {% if admission.status == 'ENROLLED' %}
-  <div class="bg-white shadow rounded-lg p-6 mb-6">
-    <div class="flex flex-wrap items-center justify-between gap-2 mb-4">
-      <h2 class="text-lg font-medium text-gray-900">Fee Plans</h2>
-      <div class="flex flex-wrap items-center gap-2">
-        <a href="{% url 'reports:student_ledger' admission.pk %}" class="px-3 py-1.5 border border-gray-300 text-gray-700 rounded-md hover:bg-gray-50 text-sm">Fee ledger</a>
-        {% if request.user.is_superuser or request.user.role == 'ADMIN' or request.user.role == 'MANAGEMENT' or request.user.role == 'ACCOUNTS' %}
-          {% if not admission.fee_plans.exists %}
-            <a href="{% url 'fees:fee_plan_create' %}?admission={{ admission.pk }}" class="px-3 py-1.5 bg-indigo-600 text-white rounded-md hover:bg-indigo-700 text-sm">Create fee plan</a>
-          {% endif %}
-          {% for plan in admission.fee_plans.all %}
-            {% if plan.status == 'APPROVED' %}
-              <a href="{% url 'payments:payment_create' %}?admission={{ admission.pk }}" class="px-3 py-1.5 border border-indigo-200 text-indigo-700 rounded-md hover:bg-indigo-50 text-sm">Record payment</a>
+  </section>
+
+  {% if admission.status == 'ENROLLED' or admission.status == 'DROPPED' or admission.status == 'COMPLETED' %}
+    <section class="ui-card p-6">
+      <div class="flex flex-wrap items-center justify-between gap-3 mb-4">
+        <h2 class="text-sm font-semibold text-slate-900">Fee Plan</h2>
+        <div class="flex flex-wrap items-center gap-2">
+          {% if can_record_payment %}
+            {% if admission.status == 'ENROLLED' %}
+              {% for plan in admission.fee_plans.all %}
+                {% if plan.status == 'APPROVED' %}
+                  <a href="{% url 'payments:payment_create' %}?admission={{ admission.pk }}" class="ui-btn-primary">Record payment</a>
+                {% endif %}
+              {% endfor %}
             {% endif %}
-          {% endfor %}
-        {% endif %}
+            {% if net_refundable and net_refundable > 0 %}
+              <a href="{% url 'payments:refund_request' %}?admission={{ admission.pk }}" class="ui-btn-secondary">Request refund</a>
+            {% endif %}
+          {% endif %}
+        </div>
       </div>
-    </div>
-    <ul class="space-y-2">
-      {% for fee_plan in admission.fee_plans.all %}
-        <li class="text-sm">
-          <a href="{% url 'fees:fee_plan_detail' fee_plan.pk %}" class="font-medium text-indigo-600 hover:text-indigo-900">Version {{ fee_plan.version }}</a>
-          <span class="ml-2 text-gray-500">{{ fee_plan.get_status_display }}</span>
-          <span class="ml-2 text-gray-500">{{ fee_plan.total_payable|floatformat:2 }} {{ fee_plan.currency }}</span>
-        </li>
-      {% empty %}
-        <li class="text-sm text-gray-500">No fee plan has been created for this admission.</li>
-      {% endfor %}
-    </ul>
-  </div>
+      <ul class="divide-y divide-slate-100">
+        {% for fee_plan in admission.fee_plans.all %}
+          <li class="flex flex-wrap items-center justify-between gap-2 py-2.5 text-sm">
+            <div class="flex flex-wrap items-center gap-2.5">
+              <a href="{% url 'fees:fee_plan_detail' fee_plan.pk %}" class="font-medium text-indigo-600 hover:text-indigo-500">
+                {% if fee_plan.source_structure %}
+                  Course Default ({{ fee_plan.source_structure.code }})
+                {% else %}
+                  Custom Student Plan
+                {% endif %}
+              </a>
+              <span class="ui-badge {% if fee_plan.status == 'APPROVED' %}bg-emerald-50 text-emerald-700 ring-emerald-600/20{% elif fee_plan.status == 'DRAFT' %}bg-amber-50 text-amber-700 ring-amber-600/20{% else %}bg-slate-100 text-slate-600 ring-slate-500/20{% endif %}">
+                {{ fee_plan.get_status_display }}
+              </span>
+            </div>
+            <span class="font-medium text-slate-900 tabular-nums">{{ fee_plan.total_payable|floatformat:2 }} {{ fee_plan.currency }}</span>
+          </li>
+        {% empty %}
+          <li class="py-3 text-sm text-slate-500">No fee plan has been created for this admission.</li>
+        {% endfor %}
+      </ul>
+    </section>
   {% endif %}
+
   {% if admission.status == 'ENQUIRED' %}
     {% if not admission.course.fee_structure or not admission.course.fee_structure.is_active %}
-      <div class="mb-4 rounded-md border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800" role="alert">
-        Course <strong>{{ admission.course.code }}</strong> does not have an active fee structure assigned. Assign an active fee structure to this course before enrolling the student.
+      <div class="rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-800" role="status">
+        Course <strong>{{ admission.course.code }}</strong> does not have an active default fee structure assigned. You can either assign one to this course or create a custom student fee plan during enrollment.
       </div>
     {% endif %}
     {% if request.user.is_superuser or request.user.role == 'ADMIN' or request.user.role == 'MANAGEMENT' or request.user.role == 'ADMISSIONS' %}
-    <form method="post" action="{% url 'admissions:enroll' admission.pk %}">
-      {% csrf_token %}
-      <button type="submit" class="px-4 py-2 bg-indigo-600 text-white rounded-md hover:bg-indigo-700" onclick="return confirm('Enroll this student, generate student ID, and apply the course fee structure?');">Enroll</button>
-    </form>
+      <div>
+        <a href="{% url 'admissions:enroll' admission.pk %}" class="ui-btn-primary">
+          Enroll Student
+        </a>
+      </div>
     {% endif %}
   {% endif %}
 </div>

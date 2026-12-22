@@ -1,18 +1,6 @@
 {% extends "base.html" %}
 {% block title %}Receipt {{ receipt.number }} - GIIMS Student Portal{% endblock %}
-{% block extra_head %}
-<style>
-  @media print {
-    aside, header, .no-print {
-      display: none !important;
-    }
-    body, main, .lg\:pl-72 {
-      padding-left: 0 !important;
-      background: #ffffff !important;
-    }
-  }
-</style>
-{% endblock %}
+{% block extra_head %}{% endblock %}
 {% block content %}
 <div class="max-w-4xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
   <div class="no-print mb-6 flex flex-wrap items-center justify-between gap-3">

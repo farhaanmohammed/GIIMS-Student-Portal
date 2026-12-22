@@ -1,9 +1,10 @@
 """Role and centre-scoping matrix for the payment-domain services."""
 
-from datetime import date
 from decimal import Decimal
 
 from django.core.exceptions import PermissionDenied
+from django.urls import reverse
+from django.utils import timezone
 
 from apps.admissions.models import Admission
 from apps.payments.models import AdvanceCredit, Payment, PaymentReversal, Refund
@@ -36,7 +37,7 @@ class PaymentRoleMatrixTests(PaymentTestBase):
     def record(self, *, actor=None, admission=None, centre=None, **overrides):
         kwargs = {
             "amount": Decimal("1000.00"),
-            "paid_on": date(2026, 7, 15),
+            "paid_on": timezone.localdate(),
             "mode": "CASH",
             "collection_centre": centre or self.centre,
             "actor": actor or self.accounts,
@@ -98,7 +99,7 @@ class PaymentRoleMatrixTests(PaymentTestBase):
 
     def test_payment_requires_an_approved_fee_plan(self):
         admission = self.make_admission()
-        self.make_draft_plan(admission=admission, actor=self.admin)
+        self.make_plan_row(admission=admission, status="DRAFT")
 
         with self.assertRaisesMessage(ValueError, "approved fee plan is required"):
             self.record(admission=admission)
@@ -108,7 +109,7 @@ class PaymentRoleMatrixTests(PaymentTestBase):
         payment = record_payment(
             self.admission,
             amount=Decimal("250000.00"),
-            paid_on=date(2026, 7, 15),
+            paid_on=timezone.localdate(),
             mode="CASH",
             collection_centre=self.centre,
             actor=self.accounts,
@@ -229,3 +230,142 @@ class PaymentRoleMatrixTests(PaymentTestBase):
             )
 
         self.assertFalse(PaymentReversal.objects.exists())
+
+    def test_delegated_accounts_refund_approval_is_centre_and_capability_scoped(self):
+        approver_accounts = self._make_accounts("approver_accounts_refund", self.centre)
+        lot = self.make_lot()
+        refund = request_refund(
+            lot,
+            amount=Decimal("1000.00"),
+            reason=REASON,
+            mode="CASH",
+            actor=self.accounts,
+            request_key="delegated-refund-1",
+        )
+
+        # Without flag: blocked
+        with self.assertRaises(PermissionDenied):
+            decide_refund(refund, approve=True, actor=approver_accounts)
+
+        # Self-approval blocked even with flag (maker-checker)
+        self.accounts.can_approve_refunds = True
+        self.accounts.save(update_fields=["can_approve_refunds"])
+        with self.assertRaises(PermissionDenied):
+            decide_refund(refund, approve=True, actor=self.accounts)
+
+        # Second delegated accounts user on same centre can decide; other queues read-only
+        approver_accounts.can_approve_refunds = True
+        approver_accounts.save(update_fields=["can_approve_refunds"])
+
+        self.client.force_login(approver_accounts)
+        refund_list_resp = self.client.get(reverse("payments:refund_list"))
+        self.assertEqual(refund_list_resp.status_code, 200)
+        self.assertTrue(refund_list_resp.context["can_decide"])
+        self.assertContains(refund_list_resp, "Submit decision")
+
+        rev_list_resp = self.client.get(reverse("payments:reversal_list"))
+        self.assertEqual(rev_list_resp.status_code, 200)
+        self.assertFalse(rev_list_resp.context["can_decide"])
+
+        due_list_resp = self.client.get(reverse("fees:due_date_request_list"))
+        self.assertEqual(due_list_resp.status_code, 200)
+        self.assertFalse(due_list_resp.context["can_decide"])
+
+        resp = self.client.post(
+            reverse("payments:refund_decide", args=[refund.pk]),
+            {"decision": "approve", "note": "Approved by delegated accounts."},
+        )
+        self.assertRedirects(resp, reverse("payments:refund_list"))
+        refund.refresh_from_db()
+        self.assertEqual(refund.status, Refund.Status.APPROVED)
+        self.assertEqual(refund.decided_by, approver_accounts)
+
+        # Foreign-centre ACCOUNTS user with flag still blocked
+        refund_2 = request_refund(
+            lot,
+            amount=Decimal("500.00"),
+            reason=REASON,
+            mode="CASH",
+            actor=self.accounts,
+            request_key="delegated-refund-2",
+        )
+        self.outsider_accounts.can_approve_refunds = True
+        self.outsider_accounts.save(update_fields=["can_approve_refunds"])
+        with self.assertRaises(PermissionDenied):
+            decide_refund(refund_2, approve=True, actor=self.outsider_accounts)
+        self.client.force_login(self.outsider_accounts)
+        self.assertEqual(
+            self.client.post(
+                reverse("payments:refund_decide", args=[refund_2.pk]),
+                {"decision": "approve"},
+            ).status_code,
+            404,
+        )
+
+    def test_delegated_accounts_reversal_approval_is_centre_and_capability_scoped(self):
+        approver_accounts = self._make_accounts("approver_accounts_reversal", self.centre)
+        payment = self.record()
+        reversal = request_payment_reversal(
+            payment,
+            reason=REASON,
+            actor=self.accounts,
+            request_key="delegated-reversal-1",
+        )
+
+        # Without flag: blocked
+        with self.assertRaises(PermissionDenied):
+            decide_payment_reversal(reversal, approve=True, actor=approver_accounts)
+
+        # Self-approval blocked even with flag (maker-checker)
+        self.accounts.can_approve_reversals = True
+        self.accounts.save(update_fields=["can_approve_reversals"])
+        with self.assertRaises(PermissionDenied):
+            decide_payment_reversal(reversal, approve=True, actor=self.accounts)
+
+        # Second delegated accounts user on same centre can decide; other queues read-only
+        approver_accounts.can_approve_reversals = True
+        approver_accounts.save(update_fields=["can_approve_reversals"])
+
+        self.client.force_login(approver_accounts)
+        rev_list_resp = self.client.get(reverse("payments:reversal_list"))
+        self.assertEqual(rev_list_resp.status_code, 200)
+        self.assertTrue(rev_list_resp.context["can_decide"])
+        self.assertContains(rev_list_resp, "Submit decision")
+
+        refund_list_resp = self.client.get(reverse("payments:refund_list"))
+        self.assertEqual(refund_list_resp.status_code, 200)
+        self.assertFalse(refund_list_resp.context["can_decide"])
+
+        due_list_resp = self.client.get(reverse("fees:due_date_request_list"))
+        self.assertEqual(due_list_resp.status_code, 200)
+        self.assertFalse(due_list_resp.context["can_decide"])
+
+        resp = self.client.post(
+            reverse("payments:reversal_decide", args=[reversal.pk]),
+            {"decision": "approve", "note": "Approved by delegated accounts."},
+        )
+        self.assertRedirects(resp, reverse("payments:reversal_list"))
+        reversal.refresh_from_db()
+        self.assertEqual(reversal.status, PaymentReversal.Status.APPROVED)
+        self.assertEqual(reversal.decided_by, approver_accounts)
+
+        # Foreign-centre ACCOUNTS user with flag still blocked
+        payment_2 = self.record(amount=Decimal("2000.00"))
+        reversal_2 = request_payment_reversal(
+            payment_2,
+            reason=REASON,
+            actor=self.accounts,
+            request_key="delegated-reversal-2",
+        )
+        self.outsider_accounts.can_approve_reversals = True
+        self.outsider_accounts.save(update_fields=["can_approve_reversals"])
+        with self.assertRaises(PermissionDenied):
+            decide_payment_reversal(reversal_2, approve=True, actor=self.outsider_accounts)
+        self.client.force_login(self.outsider_accounts)
+        self.assertEqual(
+            self.client.post(
+                reverse("payments:reversal_decide", args=[reversal_2.pk]),
+                {"decision": "approve"},
+            ).status_code,
+            404,
+        )

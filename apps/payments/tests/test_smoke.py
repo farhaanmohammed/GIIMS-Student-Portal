@@ -3,6 +3,8 @@
 from datetime import date
 from decimal import Decimal
 
+from django.utils import timezone
+
 from apps.fees.selectors import installment_outstanding
 from apps.payments.models import (
     AdvanceCredit,
@@ -22,7 +24,7 @@ class PaymentSmokeTests(PaymentTestBase):
         payment = record_payment(
             plan.admission,
             amount=Decimal("5000.00"),
-            paid_on=date(2026, 7, 15),
+            paid_on=timezone.localdate(),
             mode="CASH",
             collection_centre=self.centre,
             actor=self.accounts,
@@ -41,7 +43,7 @@ class PaymentSmokeTests(PaymentTestBase):
         payment = record_payment(
             plan.admission,
             amount=Decimal("1000.00"),
-            paid_on=date(2026, 7, 15),
+            paid_on=timezone.localdate(),
             mode="CASH",
             collection_centre=self.centre,
             actor=self.accounts,
@@ -55,7 +57,7 @@ class PaymentSmokeTests(PaymentTestBase):
         payment = record_payment(
             plan.admission,
             amount=Decimal("250000.00"),
-            paid_on=date(2026, 7, 15),
+            paid_on=timezone.localdate(),
             mode="CASH",
             collection_centre=self.centre,
             actor=self.accounts,
@@ -76,7 +78,7 @@ class PaymentSmokeTests(PaymentTestBase):
         first = record_payment(
             plan.admission,
             amount=Decimal("1000.00"),
-            paid_on=date(2026, 7, 15),
+            paid_on=timezone.localdate(),
             mode="CASH",
             collection_centre=self.centre,
             actor=self.accounts,
@@ -85,7 +87,7 @@ class PaymentSmokeTests(PaymentTestBase):
         second = record_payment(
             plan.admission,
             amount=Decimal("1000.00"),
-            paid_on=date(2026, 7, 15),
+            paid_on=timezone.localdate(),
             mode="CASH",
             collection_centre=self.centre,
             actor=self.accounts,

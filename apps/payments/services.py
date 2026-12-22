@@ -9,17 +9,18 @@ Rounding policy: half-up to two decimal places (``MONEY_QUANTUM``).
 Operating currency: INR.
 """
 
-from datetime import date, datetime
+from datetime import date, datetime, timedelta
 from decimal import ROUND_HALF_UP, Decimal, InvalidOperation
 
+from django.conf import settings
 from django.core.exceptions import PermissionDenied
 from django.db import IntegrityError, transaction
-from django.db.models import Sum
+from django.db.models import Q, Sum
 from django.utils import timezone
 
 from apps.admissions.models import Admission
 from apps.centres.models import Centre
-from apps.fees.models import FeeInstallment, FeePlan
+from apps.fees.models import DueDateChangeRequest, FeeInstallment, FeePlan
 from apps.payments.models import (
     AdvanceCredit,
     FinancialAuditEvent,
@@ -31,10 +32,21 @@ from apps.payments.models import (
     ReceiptSequence,
     Refund,
     RefundCreditAllocation,
+    RefundVoucherSequence,
 )
 
 PAYMENT_ROLES = frozenset({"ADMIN", "MANAGEMENT", "ACCOUNTS"})
 APPROVER_ROLES = frozenset({"ADMIN", "MANAGEMENT"})
+REFERENCE_REQUIRED_MODES = frozenset(
+    {
+        PaymentMode.UPI,
+        PaymentMode.BANK_TRANSFER,
+        PaymentMode.CARD,
+        PaymentMode.CHEQUE,
+        PaymentMode.DEMAND_DRAFT,
+    }
+)
+UNIQUE_REFERENCE_MODES = frozenset({PaymentMode.UPI, PaymentMode.BANK_TRANSFER})
 MIN_REASON_LENGTH = 10
 MONEY_QUANTUM = Decimal("0.01")
 ZERO = Decimal("0.00")
@@ -54,6 +66,24 @@ def _require_role(actor, roles: frozenset[str], action: str) -> None:
         raise PermissionDenied("Authentication required.")
     if not _has_role(actor, roles):
         raise PermissionDenied(f"You do not have permission to {action}.")
+
+
+def _require_refund_approval(actor) -> None:
+    if not _is_authenticated(actor):
+        raise PermissionDenied("Authentication required.")
+    if not (
+        getattr(actor, "has_refund_approval_access", False) or _has_role(actor, APPROVER_ROLES)
+    ):
+        raise PermissionDenied("You do not have permission to decide refunds.")
+
+
+def _require_reversal_approval(actor) -> None:
+    if not _is_authenticated(actor):
+        raise PermissionDenied("Authentication required.")
+    if not (
+        getattr(actor, "has_reversal_approval_access", False) or _has_role(actor, APPROVER_ROLES)
+    ):
+        raise PermissionDenied("You do not have permission to decide payment reversals.")
 
 
 def _require_centre_access(actor, centre) -> None:
@@ -90,6 +120,141 @@ def _validate_mode(mode) -> str:
     return mode
 
 
+def _accounts_backdate_days() -> int:
+    return int(getattr(settings, "GIIMS_ACCOUNTS_BACKDATE_DAYS", 30))
+
+
+def _is_backdate_privileged(actor) -> bool:
+    return bool(actor.is_superuser or getattr(actor, "role", None) in APPROVER_ROLES)
+
+
+def _require_not_self_approval(actor, requested_by_id: int | None, label: str) -> None:
+    if not actor.is_superuser and requested_by_id is not None and actor.pk == requested_by_id:
+        raise PermissionDenied(
+            f"You cannot decide a {label} that you submitted yourself. "
+            "Another authorised approver must review it."
+        )
+
+
+def _validate_reference(
+    mode: str,
+    reference: str,
+    *,
+    check_duplicate_payment: bool = False,
+) -> str:
+    cleaned = (reference or "").strip()
+    if mode in REFERENCE_REQUIRED_MODES and not cleaned:
+        raise ValueError(
+            f"A transaction or instrument reference is required for {PaymentMode(mode).label}."
+        )
+    if (
+        check_duplicate_payment
+        and mode in UNIQUE_REFERENCE_MODES
+        and cleaned
+        and Payment.objects.filter(
+            status=Payment.Status.POSTED,
+            mode=mode,
+            reference__iexact=cleaned,
+        ).exists()
+    ):
+        raise ValueError(
+            "A posted payment with this mode and transaction reference already exists."
+        )
+    return cleaned
+
+
+def _validate_payment_date(
+    paid_on: date,
+    *,
+    admission: Admission,
+    collection_centre: Centre,
+    actor,
+) -> date:
+    del collection_centre
+    today = timezone.localdate()
+    if paid_on > today:
+        raise ValueError("Payment date cannot be in the future.")
+
+    floor_date = (
+        timezone.localtime(admission.enquired_at).date() if admission.enquired_at else today
+    )
+    if admission.enrolled_at:
+        floor_date = min(floor_date, timezone.localtime(admission.enrolled_at).date())
+    if paid_on < floor_date:
+        raise ValueError(
+            f"Payment date cannot be earlier than the admission date ({floor_date.isoformat()})."
+        )
+
+    if not _is_backdate_privileged(actor):
+        days = _accounts_backdate_days()
+        earliest = today - timedelta(days=days)
+        if paid_on < earliest:
+            raise ValueError(
+                f"Accounts staff can only backdate payments up to {days} days "
+                f"(from {earliest.isoformat()}). Contact Admin or Management for older entries."
+            )
+    return paid_on
+
+
+def _validate_refund_date(
+    refund_date: date,
+    *,
+    refund: Refund,
+    admission: Admission,
+    actor,
+) -> date:
+    today = timezone.localdate()
+    if refund_date > today:
+        raise ValueError("Refund date cannot be in the future.")
+
+    if refund.original_payment_id and refund.original_payment is not None:
+        floor_date = refund.original_payment.paid_on
+    else:
+        floor_date = (
+            Payment.objects.filter(admission=admission, status=Payment.Status.POSTED)
+            .order_by("paid_on", "pk")
+            .values_list("paid_on", flat=True)
+            .first()
+        )
+    if floor_date is not None and refund_date < floor_date:
+        raise ValueError(
+            f"Refund date cannot be earlier than the original payment date "
+            f"({floor_date.isoformat()})."
+        )
+
+    if not _is_backdate_privileged(actor):
+        days = _accounts_backdate_days()
+        earliest = today - timedelta(days=days)
+        if refund_date < earliest:
+            raise ValueError(
+                f"Accounts staff can only backdate refunds up to {days} days "
+                f"(from {earliest.isoformat()}). Contact Admin or Management for older entries."
+            )
+    return refund_date
+
+
+def _close_pending_due_date_requests_if_settled(
+    installments: list[FeeInstallment],
+    *,
+    actor,
+) -> None:
+    if not installments:
+        return
+    outstanding = _outstanding_map(installments)
+    settled_ids = [inst.pk for inst in installments if outstanding.get(inst.pk, ZERO) <= ZERO]
+    if not settled_ids:
+        return
+    DueDateChangeRequest.objects.filter(
+        installment_id__in=settled_ids,
+        status=DueDateChangeRequest.Status.PENDING,
+    ).update(
+        status=DueDateChangeRequest.Status.CANCELLED,
+        decided_by=actor,
+        decided_at=timezone.now(),
+        decision_note="Automatically cancelled because the installment was fully settled.",
+    )
+
+
 def _as_date(value) -> date:
     if isinstance(value, datetime):
         return timezone.localtime(value).date()
@@ -112,6 +277,36 @@ def financial_year_for(on_date: date) -> str:
 def build_receipt_number(centre_code: str, financial_year: str, sequence: int) -> str:
     """``GIIMS/{CENTRE_CODE}/{FINANCIAL_YEAR}/{SEQUENCE}`` with six digits."""
     return f"GIIMS/{centre_code}/{financial_year}/{sequence:06d}"
+
+
+def build_refund_voucher_number(centre_code: str, financial_year: str, sequence: int) -> str:
+    """``GIIMS/{CENTRE_CODE}/{FINANCIAL_YEAR}/RF/{SEQUENCE}`` with six digits."""
+    return f"GIIMS/{centre_code}/{financial_year}/RF/{sequence:06d}"
+
+
+def _next_refund_voucher_sequence(centre, financial_year: str) -> int:
+    """Reserve the next refund voucher number for a centre and financial year."""
+    try:
+        sequence = RefundVoucherSequence.objects.select_for_update().get(
+            centre=centre, financial_year=financial_year
+        )
+    except RefundVoucherSequence.DoesNotExist:
+        try:
+            with transaction.atomic():
+                RefundVoucherSequence.objects.create(
+                    centre=centre,
+                    financial_year=financial_year,
+                    last_sequence=1,
+                )
+            return 1
+        except IntegrityError:
+            sequence = RefundVoucherSequence.objects.select_for_update().get(
+                centre=centre, financial_year=financial_year
+            )
+
+    sequence.last_sequence += 1
+    sequence.save(update_fields=["last_sequence", "updated_at"])
+    return sequence.last_sequence
 
 
 def _next_receipt_sequence(centre, financial_year: str) -> int:
@@ -306,6 +501,14 @@ def record_payment(
                 raise ValueError("This idempotency key belongs to another admission.")
             return existing
 
+    paid_on = _validate_payment_date(
+        paid_on,
+        admission=admission,
+        collection_centre=collection_centre,
+        actor=actor,
+    )
+    cleaned_reference = _validate_reference(mode, reference, check_duplicate_payment=True)
+
     plan = _current_plan(admission)
     installments = _lock_installments(plan)
     outstanding = _outstanding_map(installments)
@@ -316,7 +519,7 @@ def record_payment(
         amount=total,
         paid_on=paid_on,
         mode=mode,
-        reference=(reference or "").strip(),
+        reference=cleaned_reference,
         notes=(notes or "").strip(),
         recorded_by=actor,
         request_key=request_key or None,
@@ -395,6 +598,11 @@ def record_payment(
             detail=f"Allocation {allocation.pk} from payment {payment.pk}.",
         )
 
+    _close_pending_due_date_requests_if_settled(
+        [installment for installment, allocated in requested if allocated > ZERO],
+        actor=actor,
+    )
+
     excess = total - allocated_total
     if excess > ZERO:
         credit = AdvanceCredit.objects.create(
@@ -450,6 +658,9 @@ def apply_advance_credit(
         .get(pk=target.fee_plan.admission_id)
     )
     _require_centre_access(actor, admission.centre)
+
+    if admission.status != Admission.Status.ENROLLED:
+        raise ValueError("Advance credit can only be applied to an enrolled admission.")
 
     existing_rows = list(
         InstallmentAllocation.objects.filter(
@@ -513,6 +724,7 @@ def apply_advance_credit(
         )
         remaining -= take
 
+    _close_pending_due_date_requests_if_settled([installment], actor=actor)
     return total
 
 
@@ -553,11 +765,16 @@ def request_refund(
 
     if credit.status == AdvanceCredit.Status.REVERSED:
         raise ValueError("Credit from a reversed payment cannot be refunded.")
-    if total > credit.remaining_amount:
-        raise ValueError("Refund exceeds the available refundable credit.")
+    from apps.payments.selectors import available_refundable_credit
+
+    if total > available_refundable_credit(credit):
+        raise ValueError(
+            "Refund exceeds the available refundable credit (including pending refund requests)."
+        )
 
     refund = Refund.objects.create(
         admission=admission,
+        source_type=Refund.Source.ADVANCE_CREDIT,
         credit=credit,
         original_payment=credit.source_payment,
         amount=total,
@@ -578,6 +795,90 @@ def request_refund(
 
 
 @transaction.atomic
+def request_direct_refund(
+    admission: Admission,
+    *,
+    amount,
+    reason,
+    mode,
+    actor,
+    request_key: str,
+    original_payment: Payment | None = None,
+) -> Refund:
+    """
+    Raise a direct fee refund request up to the student's net collected amount
+    (posted payments minus already-approved refunds).
+
+    Original payments, receipts, and installment allocations remain untouched.
+    """
+    from apps.payments.selectors import (
+        available_credit,
+        net_refundable_amount,
+        pending_refund_total,
+    )
+
+    _require_role(actor, PAYMENT_ROLES, "request refunds")
+    total = _money(amount)
+    if total <= ZERO:
+        raise ValueError("A refund amount greater than zero is required.")
+    reason = _validate_reason(reason)
+    mode = _validate_mode(mode)
+    if not request_key:
+        raise ValueError("A request key is required for refund requests.")
+
+    admission = Admission.objects.select_for_update().select_related("centre").get(pk=admission.pk)
+    _require_centre_access(actor, admission.centre)
+
+    existing = Refund.objects.filter(request_key=request_key).first()
+    if existing is not None:
+        if existing.admission_id != admission.pk or existing.source_type != Refund.Source.DIRECT:
+            raise ValueError("This idempotency key belongs to another refund request.")
+        return existing
+
+    payment_obj = None
+    if original_payment is not None:
+        payment_obj = Payment.objects.get(pk=original_payment.pk)
+        if payment_obj.admission_id != admission.pk:
+            raise ValueError("The selected payment does not belong to this admission.")
+        if payment_obj.status != Payment.Status.POSTED:
+            raise ValueError("Only a posted payment can be referenced for a refund.")
+
+    if available_credit(admission) > ZERO:
+        raise ValueError(
+            "This admission has active advance credit. "
+            "Refund or apply the advance credit before requesting a direct fee refund."
+        )
+
+    requestable = max(net_refundable_amount(admission) - pending_refund_total(admission), ZERO)
+    if total > requestable:
+        raise ValueError(
+            "Refund exceeds the student's net collected amount "
+            "(accounting for pending refund requests)."
+        )
+
+    refund = Refund.objects.create(
+        admission=admission,
+        source_type=Refund.Source.DIRECT,
+        credit=None,
+        original_payment=payment_obj,
+        amount=total,
+        reason=reason,
+        mode=mode,
+        requested_by=actor,
+        request_key=request_key,
+    )
+    _create_audit_event(
+        admission=admission,
+        event_type=FinancialAuditEvent.Event.REFUND_REQUESTED,
+        actor=actor,
+        payment=payment_obj,
+        amount=total,
+        detail=f"Direct fee refund {refund.pk} requested.",
+    )
+    return refund
+
+
+@transaction.atomic
 def decide_refund(
     refund: Refund,
     *,
@@ -585,9 +886,10 @@ def decide_refund(
     actor,
     note: str = "",
     refunded_on=None,
+    reference: str = "",
 ) -> Refund:
-    """Approve (reducing credit) or reject a refund request."""
-    _require_role(actor, APPROVER_ROLES, "decide refunds")
+    """Approve (reducing credit, issuing voucher) or reject a refund request."""
+    _require_refund_approval(actor)
 
     target = Refund.objects.select_related("admission__centre").get(pk=refund.pk)
     admission = (
@@ -595,39 +897,78 @@ def decide_refund(
     )
     _require_centre_access(actor, admission.centre)
     refund = (
-        Refund.objects.select_for_update()
-        .select_related("credit__admission__centre", "admission__centre")
-        .get(pk=target.pk)
+        Refund.objects.select_for_update().select_related("admission__centre").get(pk=target.pk)
     )
     if refund.status != Refund.Status.PENDING:
         raise ValueError("Only pending refunds can be decided.")
+    _require_not_self_approval(actor, refund.requested_by_id, "refund request")
 
     if approve:
-        credit = AdvanceCredit.objects.select_for_update().get(pk=refund.credit_id)
-        if credit.status == AdvanceCredit.Status.REVERSED:
-            raise ValueError("The source credit has been reversed and cannot be refunded.")
-        if refund.amount > credit.remaining_amount:
-            raise ValueError("Refund exceeds the available refundable credit.")
-
-        credit.remaining_amount -= refund.amount
-        if credit.remaining_amount <= ZERO:
-            credit.remaining_amount = ZERO
-            credit.status = AdvanceCredit.Status.DEPLETED
-        credit.save(update_fields=["remaining_amount", "status", "updated_at"])
-        RefundCreditAllocation.objects.create(
+        refund_date = _as_date(refunded_on) if refunded_on else timezone.localdate()
+        refund_date = _validate_refund_date(
+            refund_date,
             refund=refund,
-            credit=credit,
-            amount=refund.amount,
+            admission=admission,
+            actor=actor,
         )
+        cleaned_reference = _validate_reference(
+            refund.mode,
+            reference,
+            check_duplicate_payment=False,
+        )
+
+        if refund.source_type == Refund.Source.ADVANCE_CREDIT:
+            credit = AdvanceCredit.objects.select_for_update().get(pk=refund.credit_id)
+            if credit.status == AdvanceCredit.Status.REVERSED:
+                raise ValueError("The source credit has been reversed and cannot be refunded.")
+            if refund.amount > credit.remaining_amount:
+                raise ValueError("Refund exceeds the available refundable credit.")
+
+            credit.remaining_amount -= refund.amount
+            if credit.remaining_amount <= ZERO:
+                credit.remaining_amount = ZERO
+                credit.status = AdvanceCredit.Status.DEPLETED
+            credit.save(update_fields=["remaining_amount", "status", "updated_at"])
+            RefundCreditAllocation.objects.create(
+                refund=refund,
+                credit=credit,
+                amount=refund.amount,
+            )
+        else:
+            from apps.payments.selectors import available_credit, net_refundable_amount
+
+            if available_credit(admission) > ZERO:
+                raise ValueError(
+                    "This admission has active advance credit. "
+                    "Refund or apply the advance credit before approving a direct fee refund."
+                )
+            if refund.amount > net_refundable_amount(admission):
+                raise ValueError("Refund exceeds the student's net collected amount.")
+
+        financial_year = financial_year_for(refund_date)
+        sequence = _next_refund_voucher_sequence(admission.centre, financial_year)
+        voucher_number = build_refund_voucher_number(
+            admission.centre.code, financial_year, sequence
+        )
+
         refund.status = Refund.Status.APPROVED
-        refund.refunded_on = _as_date(refunded_on) if refunded_on else timezone.localdate()
+        refund.refunded_on = refund_date
+        refund.reference = cleaned_reference
+        refund.voucher_financial_year = financial_year
+        refund.voucher_sequence = sequence
+        refund.voucher_number = voucher_number
+        detail = f"Refund {refund.pk} approved (voucher {voucher_number})."
+        if cleaned_reference:
+            detail += f" Ref: {cleaned_reference}."
+        if note:
+            detail += f" {note.strip()}"
         _create_audit_event(
             admission=refund.admission,
             event_type=FinancialAuditEvent.Event.REFUND_APPROVED,
             actor=actor,
             payment=refund.original_payment,
             amount=refund.amount,
-            detail=f"Refund {refund.pk} approved. {note}".strip(),
+            detail=detail,
         )
     else:
         refund.status = Refund.Status.REJECTED
@@ -644,7 +985,17 @@ def decide_refund(
     refund.decided_at = timezone.now()
     refund.decision_note = (note or "").strip()
     refund.save(
-        update_fields=["status", "decided_by", "decided_at", "decision_note", "refunded_on"]
+        update_fields=[
+            "status",
+            "decided_by",
+            "decided_at",
+            "decision_note",
+            "refunded_on",
+            "reference",
+            "voucher_financial_year",
+            "voucher_sequence",
+            "voucher_number",
+        ]
     )
     return refund
 
@@ -681,12 +1032,25 @@ def request_payment_reversal(
     if PaymentReversal.objects.filter(payment=payment).exists():
         raise ValueError("A reversal already exists for this payment.")
 
-    if Refund.objects.filter(
-        credit__source_payment=payment,
-        status__in=(Refund.Status.PENDING, Refund.Status.APPROVED),
-    ).exists():
+    if (
+        Refund.objects.filter(status__in=(Refund.Status.PENDING, Refund.Status.APPROVED))
+        .filter(Q(credit__source_payment=payment) | Q(original_payment=payment))
+        .exists()
+    ):
+        raise ValueError("This payment has refunds linked to it. Resolve them before reversing.")
+
+    from apps.payments.selectors import (
+        admission_payment_total,
+        approved_refund_total,
+        pending_refund_total,
+    )
+
+    if admission_payment_total(payment.admission) - payment.amount < (
+        approved_refund_total(payment.admission) + pending_refund_total(payment.admission)
+    ):
         raise ValueError(
-            "This payment has refunds against its credit. Resolve them before reversing."
+            "This payment cannot be reversed because approved or pending refunds depend on its "
+            "collected balance."
         )
 
     from apps.fees.models import FeePlanReassignment
@@ -744,7 +1108,7 @@ def decide_payment_reversal(
     to the lot, then the lot is zeroed and marked reversed. The receipt keeps
     its original number and becomes ``REVERSED``.
     """
-    _require_role(actor, APPROVER_ROLES, "decide payment reversals")
+    _require_reversal_approval(actor)
 
     reversal = (
         PaymentReversal.objects.select_for_update()
@@ -754,14 +1118,40 @@ def decide_payment_reversal(
     _require_centre_access(actor, reversal.payment.admission.centre)
     if reversal.status != PaymentReversal.Status.PENDING:
         raise ValueError("Only pending reversals can be decided.")
+    _require_not_self_approval(actor, reversal.requested_by_id, "payment reversal")
 
     if approve:
-        payment = Payment.objects.select_for_update().get(pk=reversal.payment_id)
+        payment = (
+            Payment.objects.select_for_update().select_related("centre").get(pk=reversal.payment_id)
+        )
         admission = (
             Admission.objects.select_for_update()
             .select_related("centre")
             .get(pk=payment.admission_id)
         )
+
+        if (
+            Refund.objects.filter(status__in=(Refund.Status.PENDING, Refund.Status.APPROVED))
+            .filter(Q(credit__source_payment=payment) | Q(original_payment=payment))
+            .exists()
+        ):
+            raise ValueError(
+                "This payment has refunds linked to it. Resolve them before reversing."
+            )
+
+        from apps.payments.selectors import (
+            admission_payment_total,
+            approved_refund_total,
+            pending_refund_total,
+        )
+
+        if admission_payment_total(admission) - payment.amount < (
+            approved_refund_total(admission) + pending_refund_total(admission)
+        ):
+            raise ValueError(
+                "This payment cannot be reversed because approved or pending refunds depend on its "
+                "collected balance."
+            )
         plan = (
             FeePlan.objects.select_for_update()
             .filter(admission=admission, status=FeePlan.Status.APPROVED)

@@ -1,18 +1,16 @@
 {% extends "base.html" %}
-{% block title %}Outstanding Balance Report - GIIMS Student Portal{% endblock %}
+{% block title %}Outstanding Balances | GIIMS Portal{% endblock %}
 {% block content %}
-<div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
-  <div class="mb-6 flex flex-wrap items-center justify-between gap-4">
+<div class="mx-auto max-w-7xl space-y-5">
+  {% include "components/_reports_tabs.html" %}
+  <div class="flex flex-wrap items-center justify-between gap-4">
     <div>
-      <p class="text-sm text-gray-500">
-        <a href="{% url 'reports:report_hub' %}" class="text-indigo-600 hover:text-indigo-900">Reports</a> / Outstanding Balance Report
-      </p>
-      <h1 class="mt-1 text-2xl font-semibold text-gray-900">Student-Wise &amp; Aggregate Outstanding Report</h1>
-      <p class="mt-1 text-sm text-gray-500">As of {{ report.as_of|date:"d M Y" }} &middot; Separates total, overdue, not-yet-due, stage-based undated balances, and available advance credit.</p>
+      <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Outstanding Balances</h1>
+      <p class="mt-0.5 text-sm text-slate-500">As of {{ report.as_of|date:"d M Y" }} &middot; Separates total, overdue, not-yet-due, stage-based undated balances, and available credit.</p>
     </div>
     <div class="flex items-center gap-2">
-      <a href="{% url 'reports:outstanding_report_csv' %}{% if querystring %}?{{ querystring }}{% endif %}" class="rounded-md border border-gray-300 bg-white px-3.5 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">Export CSV</a>
-      <a href="{% url 'reports:outstanding_report_pdf' %}{% if querystring %}?{{ querystring }}{% endif %}" class="rounded-md bg-slate-800 px-3.5 py-2 text-sm font-medium text-white hover:bg-slate-700">Download PDF</a>
+      <a href="{% url 'reports:outstanding_report_csv' %}{% if querystring %}?{{ querystring }}{% endif %}" class="ui-btn-secondary py-1.5 px-3 text-xs">Export CSV</a>
+      <a href="{% url 'reports:outstanding_report_pdf' %}{% if querystring %}?{{ querystring }}{% endif %}" class="ui-btn-primary py-1.5 px-3 text-xs">Download PDF</a>
     </div>
   </div>
 
@@ -84,11 +82,17 @@
       <label for="id_q" class="block text-xs font-medium text-gray-600 uppercase">Student Search</label>
       <input id="id_q" type="text" name="q" value="{{ filters.q }}" placeholder="Name or ID..." class="mt-1 block w-full rounded-md border border-gray-300 px-3 py-2 text-sm">
     </div>
-    <div class="flex items-end justify-between gap-2">
-      <label class="inline-flex items-center gap-1.5 text-xs text-gray-700 pb-2">
-        <input type="checkbox" name="only_outstanding" value="1" {% if filters.only_outstanding == '1' %}checked{% endif %} class="rounded border-gray-300">
-        Only unpaid
-      </label>
+    <div class="flex flex-col gap-2 sm:col-span-2 lg:col-span-6 sm:flex-row sm:items-center sm:justify-between border-t border-gray-100 pt-3">
+      <div class="flex flex-wrap items-center gap-4">
+        <label class="inline-flex items-center gap-1.5 text-xs text-gray-700">
+          <input type="checkbox" name="only_outstanding" value="1" {% if filters.only_outstanding == '1' %}checked{% endif %} class="rounded border-gray-300">
+          Only unpaid
+        </label>
+        <label class="inline-flex items-center gap-1.5 text-xs text-gray-700">
+          <input type="checkbox" name="include_dropped" value="1" {% if filters.include_dropped == '1' %}checked{% endif %} class="rounded border-gray-300">
+          Include dropped admissions
+        </label>
+      </div>
       <button type="submit" class="rounded-md bg-indigo-600 px-4 py-2 text-sm font-medium text-white hover:bg-indigo-700">Apply</button>
     </div>
   </form>

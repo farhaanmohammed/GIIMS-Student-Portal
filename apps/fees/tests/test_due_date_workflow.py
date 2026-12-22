@@ -41,33 +41,43 @@ class DueDateWorkflowTests(FeeTestBase):
         self.assertEqual(effective_due_date(self.installment), self.original)
         self.assertFalse(self.installment.due_date_revisions.exists())
 
-    def test_admissions_cannot_apply_a_revision_directly(self):
-        with self.assertRaises(PermissionDenied):
-            apply_due_date_revision(
-                self.installment,
-                revised_due_date=date(2026, 8, 15),
-                reason=REASON,
-                actor=self.admissions,
-            )
+    def test_admissions_and_accounts_cannot_apply_a_revision_directly(self):
+        for actor in (self.admissions, self.accounts):
+            with self.subTest(role=actor.role), self.assertRaises(PermissionDenied):
+                apply_due_date_revision(
+                    self.installment,
+                    revised_due_date=date(2026, 8, 15),
+                    reason=REASON,
+                    actor=actor,
+                )
 
-    def test_admissions_cannot_decide_a_request(self):
+    def test_accounts_request_is_pending_and_does_not_move_the_date(self):
+        change_request = self.make_request(actor=self.accounts)
+
+        self.assertEqual(change_request.status, DueDateChangeRequest.Status.PENDING)
+        self.assertEqual(change_request.requested_by, self.accounts)
+        self.assertEqual(effective_due_date(self.installment), self.original)
+        self.assertFalse(self.installment.due_date_revisions.exists())
+
+    def test_admissions_and_accounts_cannot_decide_a_request(self):
         change_request = self.make_request()
 
-        with self.assertRaises(PermissionDenied):
-            decide_due_date_change(change_request, approve=True, actor=self.admissions)
+        for actor in (self.admissions, self.accounts):
+            with self.subTest(role=actor.role), self.assertRaises(PermissionDenied):
+                decide_due_date_change(change_request, approve=True, actor=actor)
 
     def test_approved_request_creates_one_revision_and_moves_the_date(self):
-        change_request = self.make_request()
+        change_request = self.make_request(actor=self.accounts)
 
         decided = decide_due_date_change(
-            change_request, approve=True, actor=self.accounts, note="Approved by accounts."
+            change_request, approve=True, actor=self.management, note="Approved by management."
         )
 
         decided.refresh_from_db()
         self.assertEqual(decided.status, DueDateChangeRequest.Status.APPROVED)
-        self.assertEqual(decided.decided_by, self.accounts)
+        self.assertEqual(decided.decided_by, self.management)
         self.assertIsNotNone(decided.decided_at)
-        self.assertEqual(decided.decision_note, "Approved by accounts.")
+        self.assertEqual(decided.decision_note, "Approved by management.")
 
         revisions = self.installment.due_date_revisions.all()
         self.assertEqual(revisions.count(), 1)
@@ -75,7 +85,7 @@ class DueDateWorkflowTests(FeeTestBase):
         self.assertEqual(revision.previous_due_date, self.original)
         self.assertEqual(revision.revised_due_date, date(2026, 8, 15))
         self.assertEqual(revision.reason, REASON)
-        self.assertEqual(revision.revised_by, self.accounts)
+        self.assertEqual(revision.revised_by, self.management)
         self.assertEqual(revision.source_request, decided)
         self.assertIsNotNone(revision.created_at)
         self.assertEqual(effective_due_date(self.installment), date(2026, 8, 15))
@@ -102,7 +112,7 @@ class DueDateWorkflowTests(FeeTestBase):
 
     # -- direct path -------------------------------------------------------
     def test_each_privileged_role_can_apply_directly(self):
-        roles = (self.admin, self.management, self.accounts)
+        roles = (self.admin, self.management)
 
         for index, actor in enumerate(roles):
             installment = self.course_installments(self.plan)[index]
@@ -120,7 +130,7 @@ class DueDateWorkflowTests(FeeTestBase):
             self.assertEqual(effective_due_date(installment), revised)
 
     def test_each_privileged_role_can_decide_requests(self):
-        roles = (self.admin, self.management, self.accounts)
+        roles = (self.admin, self.management)
 
         for index, actor in enumerate(roles):
             installment = self.course_installments(self.plan)[index]
@@ -247,8 +257,15 @@ class DueDateWorkflowTests(FeeTestBase):
         self.assertEqual(self.plan.gst_amount, GST_AMOUNT)
 
     def test_due_dates_cannot_be_revised_on_a_draft_plan(self):
-        draft = self.make_draft_plan()
-        installment = self.course_installments(draft)[0]
+        draft = self.make_plan_row(status=FeePlan.Status.DRAFT)
+        installment = FeeInstallment.objects.create(
+            fee_plan=draft,
+            sequence=1,
+            category=FeeInstallment.Category.COURSE,
+            description="Course Installment 1",
+            amount=Decimal("1000.00"),
+            original_due_date=date(2026, 7, 15),
+        )
 
         with self.assertRaisesMessage(ValueError, "approved fee plan"):
             apply_due_date_revision(

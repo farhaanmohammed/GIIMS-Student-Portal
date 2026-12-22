@@ -4,6 +4,8 @@ from datetime import date
 from decimal import Decimal
 from typing import Any
 
+from django.utils import timezone
+
 from apps.fees.tests.factories import FeeTestBase
 from apps.payments.models import AdvanceCredit, Payment, PaymentMode
 from apps.payments.services import record_payment
@@ -30,7 +32,7 @@ class PaymentTestBase(FeeTestBase):
         admission = admission or self.make_admission()
         kwargs: dict[str, Any] = {
             "amount": amount,
-            "paid_on": paid_on or date(2026, 7, 15),
+            "paid_on": paid_on or timezone.localdate(),
             "mode": mode,
             "collection_centre": collection_centre or admission.centre,
             "actor": actor or self.accounts,

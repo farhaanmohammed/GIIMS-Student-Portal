@@ -7,7 +7,16 @@ from django.utils import timezone
 from apps.centres.models import Centre
 from apps.fees.models import FeeInstallment, FeePlan
 from apps.payments.models import AdvanceCredit, Payment, PaymentMode
-from apps.payments.selectors import available_credit, fifo_suggestions, installment_outstanding
+from apps.payments.selectors import (
+    available_credit,
+    available_refundable_credit,
+    fifo_suggestions,
+    installment_outstanding,
+    net_refundable_amount,
+    pending_refund_total,
+    requestable_direct_refund_amount,
+)
+from apps.payments.services import REFERENCE_REQUIRED_MODES, UNIQUE_REFERENCE_MODES
 
 INPUT_CLASSES = (
     "block w-full rounded-lg border border-slate-300 px-3.5 py-2.5 text-slate-900 "
@@ -89,11 +98,14 @@ class PaymentForm(forms.Form):
         **kwargs,
     ):
         initial = dict(kwargs.pop("initial", {}) or {})
-        initial.setdefault("paid_on", timezone.localdate())
+        today = timezone.localdate()
+        initial.setdefault("paid_on", today)
         if suggestion_amount is not None:
             initial.setdefault("amount", suggestion_amount)
         kwargs["initial"] = initial
         super().__init__(*args, **kwargs)
+        self.user = user
+        self.fields["paid_on"].widget.attrs["max"] = today.isoformat()
 
         centres = user.get_accessible_centres() if user is not None else Centre.objects.none()
         self.fields["collection_centre"].queryset = centres
@@ -172,6 +184,33 @@ class PaymentForm(forms.Form):
 
     def clean(self) -> dict[str, Any]:
         cleaned = super().clean()
+        paid_on = cleaned.get("paid_on")
+        today = timezone.localdate()
+        if paid_on is not None and paid_on > today:
+            self.add_error("paid_on", "Payment date cannot be in the future.")
+
+        mode = cleaned.get("mode")
+        reference = (cleaned.get("reference") or "").strip()
+        cleaned["reference"] = reference
+        if mode in REFERENCE_REQUIRED_MODES and not reference:
+            self.add_error(
+                "reference",
+                f"A transaction or instrument reference is required for {PaymentMode(mode).label}.",
+            )
+        elif (
+            mode in UNIQUE_REFERENCE_MODES
+            and reference
+            and Payment.objects.filter(
+                status=Payment.Status.POSTED,
+                mode=mode,
+                reference__iexact=reference,
+            ).exists()
+        ):
+            self.add_error(
+                "reference",
+                "A posted payment with this mode and transaction reference already exists.",
+            )
+
         amount = cleaned.get("amount")
         rows = self.allocation_rows()
         allocated = sum((row["amount"] for row in rows), ZERO)
@@ -256,9 +295,23 @@ class CreditApplicationForm(forms.Form):
 
 
 class RefundForm(forms.Form):
-    """Raise a refund request against one credit lot."""
+    """Raise either a direct fee refund request or an advance-credit refund request."""
 
+    SOURCE_DIRECT = "direct"
+    SOURCE_CREDIT = "credit"
+    SOURCE_CHOICES = (
+        (SOURCE_DIRECT, "Direct fee refund (from paid fees)"),
+        (SOURCE_CREDIT, "Advance credit lot"),
+    )
+
+    refund_source = forms.ChoiceField(
+        required=False,
+        choices=SOURCE_CHOICES,
+        widget=forms.RadioSelect,
+        label="Refund source",
+    )
     credit = forms.ModelChoiceField(
+        required=False,
         queryset=AdvanceCredit.objects.none(),
         label="Credit lot",
         widget=forms.Select(attrs={"class": INPUT_CLASSES}),
@@ -279,22 +332,79 @@ class RefundForm(forms.Form):
     request_key = forms.CharField(widget=forms.HiddenInput, required=False)
 
     def __init__(self, *args, admission=None, **kwargs):
+        initial = dict(kwargs.pop("initial", {}) or {})
+        kwargs["initial"] = initial
         super().__init__(*args, **kwargs)
         self.admission = admission
+        self.net_refundable = ZERO
+        self.pending_refunds = ZERO
+        self.available_credit_total = ZERO
+        self.requestable_direct = ZERO
+        self.has_active_credit = False
         if admission is None:
             return
-        self.fields["credit"].queryset = AdvanceCredit.objects.filter(
+        qs = AdvanceCredit.objects.filter(
             admission=admission,
             status=AdvanceCredit.Status.ACTIVE,
             remaining_amount__gt=ZERO,
         ).select_related("source_payment")
+        self.fields["credit"].queryset = qs
+        self.has_active_credit = qs.exists()
+        self.net_refundable = net_refundable_amount(admission)
+        self.pending_refunds = pending_refund_total(admission)
+        self.available_credit_total = available_credit(admission)
+        self.requestable_direct = requestable_direct_refund_amount(admission)
+        if not self.is_bound and "refund_source" not in initial:
+            self.initial["refund_source"] = (
+                self.SOURCE_CREDIT if self.has_active_credit else self.SOURCE_DIRECT
+            )
 
     def clean(self) -> dict[str, Any]:
         cleaned = super().clean()
-        credit = cleaned.get("credit")
+        source = cleaned.get("refund_source")
+        if not source:
+            if self.data.get("credit") or (
+                self.has_active_credit and "refund_source" not in self.data
+            ):
+                source = self.SOURCE_CREDIT
+            else:
+                source = self.SOURCE_DIRECT
+        cleaned["refund_source"] = source
+
         amount = cleaned.get("amount")
-        if credit is not None and amount is not None and amount > credit.remaining_amount:
-            self.add_error(None, "The refund exceeds the available refundable credit.")
+        if source == self.SOURCE_DIRECT:
+            cleaned["credit"] = None
+            if "credit" in self.errors:
+                del self.errors["credit"]
+            if self.available_credit_total > ZERO:
+                self.add_error(
+                    None,
+                    "This admission has active advance credit. Refund or apply the advance "
+                    "credit before requesting a direct fee refund.",
+                )
+            elif amount is not None and amount > self.requestable_direct:
+                if self.pending_refunds > ZERO:
+                    self.add_error(
+                        None,
+                        "Refund exceeds the student's net collected amount "
+                        "(accounting for pending refund requests).",
+                    )
+                else:
+                    self.add_error(None, "Refund exceeds the student's net collected amount.")
+        else:
+            credit = cleaned.get("credit")
+            if credit is None and "credit" not in self.errors:
+                self.add_error("credit", "Select an active credit lot.")
+            if (
+                credit is not None
+                and amount is not None
+                and amount > available_refundable_credit(credit)
+            ):
+                self.add_error(
+                    None,
+                    "The refund exceeds the available refundable credit "
+                    "(including pending refund requests).",
+                )
         return cleaned
 
 
@@ -321,6 +431,13 @@ class RefundDecisionForm(DecisionForm):
         label="Actual refund date",
         widget=_date_input(),
         help_text="Defaults to today when approved.",
+    )
+    reference = forms.CharField(
+        required=False,
+        max_length=100,
+        label="Payout reference",
+        widget=_text_input(),
+        help_text="Required for UPI, bank transfer, card, cheque, or demand draft.",
     )
 
 

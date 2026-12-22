@@ -1,44 +1,42 @@
 {% extends "base.html" %}
-{% block title %}Collection &amp; Receipt Register - GIIMS Student Portal{% endblock %}
+{% block title %}Collection &amp; Receipts | GIIMS Portal{% endblock %}
 {% block content %}
-<div class="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 py-6">
-  <div class="mb-6 flex flex-wrap items-center justify-between gap-4">
+<div class="mx-auto max-w-7xl space-y-5">
+  {% include "components/_reports_tabs.html" %}
+  <div class="flex flex-wrap items-center justify-between gap-4">
     <div>
-      <p class="text-sm text-gray-500">
-        <a href="{% url 'reports:report_hub' %}" class="text-indigo-600 hover:text-indigo-900">Reports</a> / Collection &amp; Receipt Register
-      </p>
-      <h1 class="mt-1 text-2xl font-semibold text-gray-900">Period-Wise Collection &amp; Receipt Register</h1>
-      <p class="mt-1 text-sm text-gray-500">
-        Separates collection-centre totals (where money was physically received) from admission-centre totals (the student's home centre).
+      <h1 class="text-2xl font-semibold tracking-tight text-slate-900">Collection &amp; Receipt Register</h1>
+      <p class="mt-0.5 text-sm text-slate-500">
+        Separates collection-centre totals (where money was received) from admission-centre totals (the student's home centre).
       </p>
     </div>
     <div class="flex items-center gap-2">
-      <a href="{% url 'reports:collection_report_csv' %}{% if querystring %}?{{ querystring }}{% endif %}" class="rounded-md border border-gray-300 bg-white px-3.5 py-2 text-sm font-medium text-gray-700 hover:bg-gray-50">Export CSV</a>
-      <a href="{% url 'reports:collection_report_pdf' %}{% if querystring %}?{{ querystring }}{% endif %}" class="rounded-md bg-slate-800 px-3.5 py-2 text-sm font-medium text-white hover:bg-slate-700">Download PDF</a>
+      <a href="{% url 'reports:collection_report_csv' %}{% if querystring %}?{{ querystring }}{% endif %}" class="ui-btn-secondary py-1.5 px-3 text-xs">Export CSV</a>
+      <a href="{% url 'reports:collection_report_pdf' %}{% if querystring %}?{{ querystring }}{% endif %}" class="ui-btn-primary py-1.5 px-3 text-xs">Download PDF</a>
     </div>
   </div>
 
   <!-- Summary Cards -->
   <div class="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-4 mb-6">
     <div class="bg-white shadow rounded-lg p-4">
-      <p class="text-xs font-medium text-gray-500 uppercase">Posted Collections (INR)</p>
-      <p class="mt-1 text-xl font-bold text-emerald-700">{{ report.posted_total|floatformat:2 }}</p>
+      <p class="text-xs font-medium text-gray-500 uppercase">Posted Collections (Gross)</p>
+      <p class="mt-1 text-xl font-bold text-emerald-700 tabular-nums">&#8377; {{ report.posted_total|floatformat:2 }}</p>
       <p class="text-xs text-gray-500">{{ report.posted_count }} active receipt(s)</p>
     </div>
     <div class="bg-white shadow rounded-lg p-4">
+      <p class="text-xs font-medium text-gray-500 uppercase">Approved Refunds (INR)</p>
+      <p class="mt-1 text-xl font-bold text-amber-700 tabular-nums">&#8377; {{ report.approved_refund_total|floatformat:2 }}</p>
+      <p class="text-xs text-gray-500">{{ report.approved_refund_count }} approved refund(s)</p>
+    </div>
+    <div class="bg-white shadow rounded-lg p-4">
+      <p class="text-xs font-medium text-gray-500 uppercase">Net Cash Collected (INR)</p>
+      <p class="mt-1 text-xl font-bold {% if report.net_collection_total < 0 %}text-red-700{% else %}text-indigo-700{% endif %} tabular-nums">&#8377; {{ report.net_collection_total|floatformat:2 }}</p>
+      <p class="text-xs text-gray-500">Gross minus approved refunds</p>
+    </div>
+    <div class="bg-white shadow rounded-lg p-4">
       <p class="text-xs font-medium text-gray-500 uppercase">Reversed Collections (INR)</p>
-      <p class="mt-1 text-xl font-bold text-red-700">{{ report.reversed_total|floatformat:2 }}</p>
+      <p class="mt-1 text-xl font-bold text-red-700 tabular-nums">&#8377; {{ report.reversed_total|floatformat:2 }}</p>
       <p class="text-xs text-gray-500">{{ report.reversed_count }} reversed receipt(s)</p>
-    </div>
-    <div class="bg-white shadow rounded-lg p-4">
-      <p class="text-xs font-medium text-gray-500 uppercase">Collection Centres Active</p>
-      <p class="mt-1 text-xl font-bold text-gray-900">{{ report.by_collection_centre|length }}</p>
-      <p class="text-xs text-gray-500">Grouped by Payment.centre</p>
-    </div>
-    <div class="bg-white shadow rounded-lg p-4">
-      <p class="text-xs font-medium text-gray-500 uppercase">Admission Centres Active</p>
-      <p class="mt-1 text-xl font-bold text-gray-900">{{ report.by_admission_centre|length }}</p>
-      <p class="text-xs text-gray-500">Grouped by Admission.centre</p>
     </div>
   </div>
 

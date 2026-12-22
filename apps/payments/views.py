@@ -5,6 +5,7 @@ from uuid import uuid4
 
 from django.contrib import messages
 from django.contrib.auth.mixins import LoginRequiredMixin
+from django.core.exceptions import PermissionDenied
 from django.db.models import Q, QuerySet
 from django.http import HttpRequest, HttpResponse
 from django.shortcuts import get_object_or_404, redirect, render
@@ -26,12 +27,17 @@ from apps.payments.forms import (
 )
 from apps.payments.models import Payment, PaymentMode, PaymentReversal, Refund
 from apps.payments.selectors import (
+    admission_payment_total,
+    approved_refund_total,
     available_credit,
     credit_history,
     fifo_suggestions,
+    net_refundable_amount,
     payments_for_user,
+    pending_refund_total,
     pending_refunds,
     pending_reversals,
+    requestable_direct_refund_amount,
 )
 from apps.payments.services import (
     apply_advance_credit,
@@ -39,6 +45,7 @@ from apps.payments.services import (
     decide_refund,
     log_receipt_reprint,
     record_payment,
+    request_direct_refund,
     request_payment_reversal,
     request_refund,
 )
@@ -56,11 +63,58 @@ def _can_record_payment(user) -> bool:
     )
 
 
+def _can_approve_refunds(user) -> bool:
+    return bool(user.is_authenticated and getattr(user, "has_refund_approval_access", False))
+
+
+def _can_approve_reversals(user) -> bool:
+    return bool(user.is_authenticated and getattr(user, "has_reversal_approval_access", False))
+
+
 def _can_approve(user) -> bool:
-    return bool(
-        user.is_authenticated
-        and (user.is_superuser or getattr(user, "role", None) in APPROVER_ROLES)
-    )
+    return _can_approve_refunds(user) or _can_approve_reversals(user)
+
+
+class RefundListAccessMixin:
+    """Allow approvers and ACCOUNTS staff to view the refund request queue."""
+
+    def dispatch(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
+        if not (
+            request.user.is_authenticated
+            and getattr(request.user, "can_view_refund_requests", False)
+        ):
+            raise PermissionDenied("You do not have permission to view refund requests.")
+        return super().dispatch(request, *args, **kwargs)
+
+
+class ReversalListAccessMixin:
+    """Allow approvers and ACCOUNTS staff to view the reversal request queue."""
+
+    def dispatch(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
+        if not (
+            request.user.is_authenticated
+            and getattr(request.user, "can_view_reversal_requests", False)
+        ):
+            raise PermissionDenied("You do not have permission to view reversal requests.")
+        return super().dispatch(request, *args, **kwargs)
+
+
+class RefundApprovalRequiredMixin:
+    """Capability gate for refund approval views (role or per-user flag)."""
+
+    def dispatch(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
+        if not _can_approve_refunds(request.user):
+            raise PermissionDenied("You do not have permission to approve refunds.")
+        return super().dispatch(request, *args, **kwargs)
+
+
+class ReversalApprovalRequiredMixin:
+    """Capability gate for payment reversal approval views (role or per-user flag)."""
+
+    def dispatch(self, request: HttpRequest, *args: Any, **kwargs: Any) -> HttpResponse:
+        if not _can_approve_reversals(request.user):
+            raise PermissionDenied("You do not have permission to approve payment reversals.")
+        return super().dispatch(request, *args, **kwargs)
 
 
 def _urlencode_filters(filters: dict[str, str]) -> str:
@@ -232,6 +286,9 @@ class PaymentCreateView(LoginRequiredMixin, RoleRequiredViewMixin, View):
         if admission is None:
             messages.error(request, "Select an enrollment before recording a payment.")
             return redirect("payments:payment_list")
+        if admission.status != Admission.Status.ENROLLED:
+            messages.error(request, "Payments can only be recorded for an enrolled admission.")
+            return redirect("admissions:admission_detail", pk=admission.pk)
         plan = current_fee_plan(admission)
         if plan is None:
             messages.error(request, "An approved fee plan is required before collecting a payment.")
@@ -295,11 +352,19 @@ class PaymentDetailView(LoginRequiredMixin, DetailView):
                     "created_at", "pk"
                 ),
                 "refunds": payment.refunds.select_related("decided_by", "requested_by"),
+                "admission_refunds": payment.admission.refunds.select_related(
+                    "credit",
+                    "original_payment__receipt",
+                    "requested_by",
+                    "decided_by",
+                ).order_by("-requested_at", "-pk"),
                 "reversal": PaymentReversal.objects.filter(payment=payment)
                 .select_related("requested_by", "decided_by")
                 .first(),
                 "summary": admission_fee_summary(payment.admission),
                 "credit_available": available_credit(payment.admission),
+                "net_refundable": net_refundable_amount(payment.admission),
+                "approved_refunded": approved_refund_total(payment.admission),
                 "can_record_payment": _can_record_payment(self.request.user),
                 "can_approve": _can_approve(self.request.user),
             }
@@ -332,6 +397,9 @@ class CreditApplicationView(LoginRequiredMixin, RoleRequiredViewMixin, View):
         if admission is None:
             messages.error(request, "Select an enrollment before applying credit.")
             return redirect("payments:payment_list")
+        if admission.status != Admission.Status.ENROLLED:
+            messages.error(request, "Advance credit can only be applied to an enrolled admission.")
+            return redirect("admissions:admission_detail", pk=admission.pk)
         form = CreditApplicationForm(admission=admission)
         return render(request, self.template_name, self._context(admission, form))
 
@@ -364,12 +432,37 @@ class RefundRequestView(LoginRequiredMixin, RoleRequiredViewMixin, View):
     template_name = "payments/refund_form.html"
     allowed_roles = PAYMENT_ROLES
 
-    def _context(self, admission, form) -> dict[str, Any]:
+    def _get_source_payment(self, request: HttpRequest, admission: Admission) -> Payment | None:
+        raw = request.POST.get("payment") or request.GET.get("payment")
+        if not raw or not str(raw).isdigit():
+            return None
+        return (
+            payments_for_user(request.user)
+            .filter(pk=int(raw), admission=admission, status=Payment.Status.POSTED)
+            .first()
+        )
+
+    def _context(
+        self,
+        admission,
+        form,
+        *,
+        source_payment: Payment | None = None,
+        selected_source: str = RefundForm.SOURCE_DIRECT,
+    ) -> dict[str, Any]:
         return {
             "admission": admission,
             "form": form,
             "summary": admission_fee_summary(admission),
             "credit_available": available_credit(admission),
+            "total_collected": admission_payment_total(admission),
+            "approved_refunded": approved_refund_total(admission),
+            "pending_refunded": pending_refund_total(admission),
+            "net_refundable": net_refundable_amount(admission),
+            "requestable_direct": requestable_direct_refund_amount(admission),
+            "has_credit_lots": form.has_active_credit,
+            "source_payment": source_payment,
+            "selected_source": selected_source,
             "lots": credit_history(admission),
         }
 
@@ -380,8 +473,19 @@ class RefundRequestView(LoginRequiredMixin, RoleRequiredViewMixin, View):
         if admission is None:
             messages.error(request, "Select an enrollment before requesting a refund.")
             return redirect("payments:payment_list")
+        source_payment = self._get_source_payment(request, admission)
         form = RefundForm(admission=admission)
-        return render(request, self.template_name, self._context(admission, form))
+        selected_source = form.initial.get("refund_source") or RefundForm.SOURCE_DIRECT
+        return render(
+            request,
+            self.template_name,
+            self._context(
+                admission,
+                form,
+                source_payment=source_payment,
+                selected_source=selected_source,
+            ),
+        )
 
     def post(self, request: HttpRequest) -> HttpResponse:
         admission = _get_admission_for_user(
@@ -390,40 +494,78 @@ class RefundRequestView(LoginRequiredMixin, RoleRequiredViewMixin, View):
         if admission is None:
             messages.error(request, "Select an enrollment before requesting a refund.")
             return redirect("payments:payment_list")
+        source_payment = self._get_source_payment(request, admission)
         form = RefundForm(request.POST, admission=admission)
+        selected_source = request.POST.get("refund_source") or (
+            RefundForm.SOURCE_CREDIT if request.POST.get("credit") else RefundForm.SOURCE_DIRECT
+        )
         if not form.is_valid():
-            return render(request, self.template_name, self._context(admission, form))
-
-        try:
-            request_refund(
-                form.cleaned_data["credit"],
-                amount=form.cleaned_data["amount"],
-                reason=form.cleaned_data["reason"],
-                mode=form.cleaned_data["mode"],
-                actor=request.user,
-                request_key=form.cleaned_data.get("request_key") or uuid4().hex,
+            return render(
+                request,
+                self.template_name,
+                self._context(
+                    admission,
+                    form,
+                    source_payment=source_payment,
+                    selected_source=selected_source,
+                ),
             )
+
+        request_key = form.cleaned_data.get("request_key") or uuid4().hex
+        try:
+            if form.cleaned_data["refund_source"] == RefundForm.SOURCE_CREDIT:
+                request_refund(
+                    form.cleaned_data["credit"],
+                    amount=form.cleaned_data["amount"],
+                    reason=form.cleaned_data["reason"],
+                    mode=form.cleaned_data["mode"],
+                    actor=request.user,
+                    request_key=request_key,
+                )
+            else:
+                request_direct_refund(
+                    admission,
+                    amount=form.cleaned_data["amount"],
+                    reason=form.cleaned_data["reason"],
+                    mode=form.cleaned_data["mode"],
+                    actor=request.user,
+                    request_key=request_key,
+                    original_payment=source_payment,
+                )
         except ValueError as exc:
             form.add_error(None, str(exc))
-            return render(request, self.template_name, self._context(admission, form))
+            return render(
+                request,
+                self.template_name,
+                self._context(
+                    admission,
+                    form,
+                    source_payment=source_payment,
+                    selected_source=form.cleaned_data["refund_source"],
+                ),
+            )
 
         messages.success(request, "Refund request submitted for approval.")
-        return redirect("payments:payment_list")
+        if source_payment is not None:
+            return redirect("payments:payment_detail", pk=source_payment.pk)
+        return redirect("admissions:admission_detail", pk=admission.pk)
 
 
-class RefundRequestListView(LoginRequiredMixin, RoleRequiredViewMixin, ListView):
+class RefundRequestListView(LoginRequiredMixin, RefundListAccessMixin, ListView):
     template_name = "payments/refund_list.html"
     context_object_name = "refunds"
     paginate_by = PAGE_SIZE
-    allowed_roles = APPROVER_ROLES
 
     def get_queryset(self):
         return pending_refunds(self.request.user)
 
+    def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
+        context = super().get_context_data(**kwargs)
+        context["can_decide"] = _can_approve_refunds(self.request.user)
+        return context
 
-class RefundDecideView(LoginRequiredMixin, RoleRequiredViewMixin, PostOnlyMixin, View):
-    allowed_roles = APPROVER_ROLES
 
+class RefundDecideView(LoginRequiredMixin, RefundApprovalRequiredMixin, PostOnlyMixin, View):
     def post(self, request: HttpRequest, pk: int) -> HttpResponse:
         refund = get_object_or_404(
             Refund.objects.filter(admission__centre__in=request.user.get_accessible_centres()),
@@ -441,6 +583,7 @@ class RefundDecideView(LoginRequiredMixin, RoleRequiredViewMixin, PostOnlyMixin,
                 actor=request.user,
                 note=form.cleaned_data["note"],
                 refunded_on=form.cleaned_data.get("refunded_on"),
+                reference=form.cleaned_data.get("reference", ""),
             )
         except ValueError as exc:
             messages.error(request, str(exc))
@@ -507,19 +650,21 @@ class ReversalRequestView(LoginRequiredMixin, RoleRequiredViewMixin, View):
         return redirect("payments:payment_detail", pk=payment.pk)
 
 
-class ReversalRequestListView(LoginRequiredMixin, RoleRequiredViewMixin, ListView):
+class ReversalRequestListView(LoginRequiredMixin, ReversalListAccessMixin, ListView):
     template_name = "payments/reversal_list.html"
     context_object_name = "reversals"
     paginate_by = PAGE_SIZE
-    allowed_roles = APPROVER_ROLES
 
     def get_queryset(self):
         return pending_reversals(self.request.user)
 
+    def get_context_data(self, **kwargs: Any) -> dict[str, Any]:
+        context = super().get_context_data(**kwargs)
+        context["can_decide"] = _can_approve_reversals(self.request.user)
+        return context
 
-class ReversalDecideView(LoginRequiredMixin, RoleRequiredViewMixin, PostOnlyMixin, View):
-    allowed_roles = APPROVER_ROLES
 
+class ReversalDecideView(LoginRequiredMixin, ReversalApprovalRequiredMixin, PostOnlyMixin, View):
     def post(self, request: HttpRequest, pk: int) -> HttpResponse:
         reversal = get_object_or_404(
             PaymentReversal.objects.filter(
